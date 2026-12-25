@@ -2,6 +2,7 @@ import AppKit
 import DisplayHostKit
 import CVirtualDisplay
 import Foundation
+import IOKit.pwr_mgt
 import ScreenCaptureKit
 import VideoToolbox
 
