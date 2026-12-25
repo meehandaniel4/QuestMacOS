@@ -28,6 +28,9 @@ public final class Encoder {
     private var timer: DispatchSourceTimer?
     private var inFlight = 0, frames = 0, bytes = 0, errors = 0, dropped = 0
     private var encodeMs = Samples(), totalMs = Samples()
+    private var failedInRow = 0
+    /// Called once if the encoder keeps failing. Set it before the first frame.
+    public var onError: ((String) -> Void)?
 
     public static func make(width: Int32, height: Int32, lowLatency: Bool, out: inout VTCompressionSession?) -> OSStatus {
         var spec: [CFString: Any] = [kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: true]
@@ -81,6 +84,14 @@ public final class Encoder {
         queue.async { self.encodePending() }
     }
 
+    /// Changes the rates of the running session, without a keyframe.
+    public func setRate(fps: Int, bitrate: Int) {
+        queue.async { [self] in
+            VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ExpectedFrameRate, value: fps as CFTypeRef)
+            VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AverageBitRate, value: bitrate as CFTypeRef)
+        }
+    }
+
     public func requestKeyframe() {
         lock.lock(); wantKey = true; repeatLast(); lock.unlock()
         queue.async { self.encodePending() }
@@ -130,15 +141,28 @@ public final class Encoder {
             self.inFlight -= 1
             if let good {
                 self.frames += 1
+                self.failedInRow = 0
                 self.bytes += CMSampleBufferGetTotalSampleSize(good)
                 self.encodeMs.add((now - start) * 1000)
                 if !frame.isRepeat { self.totalMs.add((now - frame.shown) * 1000) }
             } else { self.errors += 1; if key { self.wantKey = true } }
+            let broken = good == nil && self.countFailure()
             self.lock.unlock()
+            if broken { self.onError?("The video encoder keeps failing (\(status))") }
             self.queue.async { self.encodePending() }
         }
-        if status != noErr { lock.lock(); inFlight -= 1; errors += 1; if key { wantKey = true }; lock.unlock() }
+        if status != noErr {
+            lock.lock()
+            inFlight -= 1; errors += 1
+            if key { wantKey = true }
+            let broken = countFailure()
+            lock.unlock()
+            if broken { onError?("The video encoder keeps failing (\(status))") }
+        }
     }
+
+    /// Call with the lock held. True exactly once, at the 30th failure in a row.
+    private func countFailure() -> Bool { failedInRow += 1; return failedInRow == 30 }
 
     /// VideoToolbox gives length-prefixed units; the headset's decoder wants start codes.
     static func annexB(_ sample: CMSampleBuffer, shown: Double, isRepeat: Bool) -> EncodedFrame? {

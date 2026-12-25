@@ -9,9 +9,10 @@ import android.view.Surface
 import dev.questmac.core.Frame
 import dev.questmac.core.MacClient
 
-/** Hardware HEVC decoder that shows every frame as soon as it is ready. */
+/** Hardware decoder that shows every frame as soon as it is ready. */
 class VideoDecoder(
     private val width: Int, private val height: Int, private val surface: Surface,
+    codecName: String = "hevc", private val fps: Int = 60,
     /** Called when frames were lost here and decoding must restart from a keyframe. */
     private val needKeyframe: () -> Unit,
 ) {
@@ -25,10 +26,17 @@ class VideoDecoder(
     private val shownAt = HashMap<Long, Long>()
     private var pts = 0L
     private var failures = 0
+    private var shownAny = false
+    private val mime = if (codecName == "h264") MediaFormat.MIMETYPE_VIDEO_AVC else MediaFormat.MIMETYPE_VIDEO_HEVC
+
+    /** Called once, on the decoder thread, when the first picture went to the surface. */
+    @Volatile var onFirstFrame: (() -> Unit)? = null
+    /** Called once, on the decoder thread, when decoding keeps failing and it gives up. */
+    @Volatile var onFailed: ((String) -> Unit)? = null
 
     // Nothing can be shown until a keyframe arrives, and a request can get lost.
     private val nag = object : Runnable {
-        override fun run() { if (codec == null && failures < 10) needKeyframe(); handler.postDelayed(this, 300) }
+        override fun run() { if (codec == null && failures < GIVE_UP) needKeyframe(); handler.postDelayed(this, 300) }
     }
     init { handler.post(nag) }
 
@@ -40,7 +48,7 @@ class VideoDecoder(
 
     private fun accept(f: Frame) {
         if (codec == null) {
-            if (!f.key) return
+            if (!f.key || failures >= GIVE_UP) return
             try { open() } catch (e: Exception) { failed(e); return }
         }
         // Frames depend on each other, so never skip one: if we fall far behind, start over.
@@ -50,21 +58,22 @@ class VideoDecoder(
     }
 
     private fun open() {
-        val c = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_HEVC)
+        val c = MediaCodec.createDecoderByType(mime)
         try {
-            val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_HEVC, width, height)
+            val format = MediaFormat.createVideoFormat(mime, width, height)
             format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 4 shl 20)
-            val caps = c.codecInfo.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_HEVC)
+            val caps = c.codecInfo.getCapabilitiesForType(mime)
             if (caps.isFeatureSupported(MediaCodecInfo.CodecCapabilities.FEATURE_LowLatency)) format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
             format.setInteger("vendor.qti-ext-dec-low-latency.enable", 1) // ignored where unknown
             format.setInteger(MediaFormat.KEY_PRIORITY, 0)
-            format.setInteger(MediaFormat.KEY_FRAME_RATE, 60)
+            format.setInteger(MediaFormat.KEY_FRAME_RATE, fps)
             c.setCallback(object : MediaCodec.Callback() {
                 override fun onInputBufferAvailable(mc: MediaCodec, index: Int) { if (mc === codec) { inputs += index; feed() } }
                 override fun onOutputBufferAvailable(mc: MediaCodec, index: Int, info: MediaCodec.BufferInfo) {
                     if (mc !== codec) return
                     mc.releaseOutputBuffer(index, true)
                     failures = 0
+                    if (!shownAny) { shownAny = true; onFirstFrame?.invoke() }
                     shownAt.remove(info.presentationTimeUs)?.let { synchronized(lock) { delays += (macTimeUs() - it) / 1000.0 } }
                 }
                 override fun onError(mc: MediaCodec, e: MediaCodec.CodecException) { if (mc === codec) failed(e) }
@@ -97,7 +106,7 @@ class VideoDecoder(
     private fun failed(e: Exception) {
         android.util.Log.w("QuestMac", "Decoder: $e")
         close()
-        failures++
+        if (++failures == GIVE_UP) onFailed?.invoke(e.message ?: "The decoder stopped")
     }
 
     private fun restart() { close(); needKeyframe() }
@@ -113,9 +122,13 @@ class VideoDecoder(
     /** Delays from the Mac showing a frame to it leaving the decoder, since the last call. */
     fun takeDelays(): List<Double> = synchronized(lock) { delays.sorted().also { delays.clear() } }
 
-    /** Returns once nothing writes to the surface any more. */
-    fun stop() {
-        handler.post { handler.removeCallbacks(nag); close(); thread.quitSafely() }
-        thread.join()
+    /** Ends decoding without waiting. [done] runs on the decoder thread once nothing writes to the surface. Call it once. */
+    fun release(done: () -> Unit) {
+        handler.post { handler.removeCallbacks(nag); close(); done(); thread.quitSafely() }
     }
+
+    /** Returns once nothing writes to the surface any more. */
+    fun stop() { release {}; thread.join() }
+
+    private companion object { const val GIVE_UP = 10 }
 }
