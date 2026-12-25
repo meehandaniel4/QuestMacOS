@@ -1,34 +1,41 @@
 package dev.questmac
 
 import android.graphics.Color
-import android.util.Log
 import android.view.Surface
 import dev.questmac.core.Frame
+import dev.questmac.core.Hand
 import dev.questmac.core.Identity
 import dev.questmac.core.MacClient
+import dev.questmac.core.MacMonitors
+import dev.questmac.core.MacStatus
+import dev.questmac.core.MonitorSpec
 import dev.questmac.core.Msg
 import dev.questmac.core.PointerLogic
 import dev.questmac.core.PointerSink
 import dev.questmac.core.Pose
+import dev.questmac.core.Problem
 import dev.questmac.core.Quad
-import dev.questmac.core.Target
+import dev.questmac.core.ResizeMode
 import dev.questmac.core.StreamInfo
+import dev.questmac.core.Target
 import java.util.Locale
 import java.util.concurrent.ConcurrentLinkedQueue
 import kotlin.math.max
+import org.json.JSONObject
 
 /**
  * Everything the person sees and does. State belongs to the XR thread; other threads
  * hand over work with post(), which runs at the start of the next frame.
  */
-class Workspace(private val store: MacStore, private val firstHost: String?, private val xr: () -> XrHost) : XrHost.Events {
+class Workspace(
+    private val store: MacStore, layouts: LayoutFile, private val firstHost: String?, private val health: () -> String, private val xr: () -> XrHost,
+) : XrHost.Events {
     private companion object {
-        const val MONITOR = 0
         const val PANEL = 1
-        const val OPTIONS = 2
         const val CURSOR = 3
-        const val DISTANCE = 1.3f
-        const val WIDTH = 1.25f
+        const val PANEL_WIDTH = 0.6f
+        /** The menu that isn't about one monitor. */
+        const val GENERAL = -1
     }
 
     private enum class Phase { SEARCHING, CONNECTING, PAIRING, STREAMING, RECONNECTING, FAILED }
@@ -44,19 +51,17 @@ class Workspace(private val store: MacStore, private val firstHost: String?, pri
     private var code = ""
     private var confirmed = false
     private var retryAt = 0L
-    private var optionsOpen = false
+    /** The open panel: one monitor's, the general one, or none. */
+    private var menu: Int? = null
+    private var needsPairing = false
     private var statsLine = ""
     @Volatile private var client: MacClient? = null
     @Volatile private var paused = false
 
     private var head: Pose? = null
-    private var monitor: Quad? = null
     private var panelAt: Quad? = null
-    private var info: StreamInfo? = null
-    private var surface: Surface? = null
-    private var surfaceSize = 0 to 0
-    @Volatile private var decoder: VideoDecoder? = null
-    private var framesSeen = 0
+    private val monitors = Monitors(xr, layouts, { client.takeIf { phase == Phase.STREAMING } }) { id -> menu = if (menu == id) null else id; panelAt = null }
+    private var reports = 0
     private var statsAt = 0L
     private var hoverButton = -1
     private var pressedButton = -1
@@ -66,84 +71,86 @@ class Workspace(private val store: MacStore, private val firstHost: String?, pri
     // MARK: headset events
 
     override fun onReady() {
-        xr().upload(OPTIONS, Panel.dot(64, Color.argb(230, 255, 255, 255), Color.argb(120, 0, 0, 0)))
         xr().upload(CURSOR, Panel.dot(64, Color.argb(255, 255, 255, 255), Color.argb(200, 0, 0, 0)))
         (firstHost?.let { store.at(it) } ?: store.last?.let(store::saved))?.let(::connect)
     }
 
-    override fun onNote(text: String) { Log.i("QuestMac", text) }
+    override fun onNote(text: String) = QuestLog.write(text)
     override fun onEnded(error: String?) {}
     override fun onFocus(focused: Boolean) { if (!focused) { pointer.release(); releaseKeys() } }
+    override fun onAnchor(request: Int, uuid: String?) = monitors.room.onAnchor(request, uuid)
+    override fun onRecenter() = monitors.onRecenter()
+    override fun onSurface(id: Int, surface: Surface) = monitors.onSurface(id, surface)
+    override fun onSurfaceFailed(id: Int, why: String) = monitors.onSurfaceFailed(id, why)
+    override fun onSurfacesLost() { client?.close("The headset closed the app.", "paused"); monitors.closeAll(); monitors.saveNow() }
 
     override fun onFrame(frame: XrFrame) {
         while (true) (inbox.poll() ?: break)()
         val now = now()
         head = frame.head ?: head
         if (phase == Phase.RECONNECTING && now >= retryAt && client == null && !paused) target?.let(::connect)
-        if (frame.menu && !menuWas && phase == Phase.STREAMING) toggleOptions()
+        if (frame.menu && !menuWas && phase == Phase.STREAMING) { menu = if (menu == null) GENERAL else null; panelAt = null }
         menuWas = frame.menu
         if (now - statsAt >= 1000) updateStats(now)
 
-        if (monitor == null && info != null) head?.let { h -> monitor = placeMonitor(h, info!!) }
-        val showPanel = phase != Phase.STREAMING || optionsOpen || notice != null
-        if (!showPanel) panelAt = null
-        else if (panelAt == null) head?.let { panelAt = Quad.inFront(it, 0.6f, 0.4f, 0.85f, drop = if (monitor != null) 0.22f else 0.05f) }
-
-        val m = monitor
-        val dot = m?.let { Quad(Pose(it.at(0.5f, 1f) + it.pose.rotation.rotate(dev.questmac.core.Vec3(0f, -0.05f, 0f)), it.pose.rotation), 0.05f, 0.05f) }
         val targets = HashMap<Int, Target>()
-        if (phase == Phase.STREAMING) { m?.let { targets[MONITOR] = Target(it) }; dot?.let { targets[OPTIONS] = Target(it) } }
+        val working = phase == Phase.STREAMING || phase == Phase.RECONNECTING
+        if (working) monitors.update(frame, now, targets, phase == Phase.STREAMING)
+        // Its monitor may be gone.
+        if (menu.let { it != null && it != GENERAL && monitors.model.spec(it) == null }) menu = null
+        val showPanel = phase != Phase.STREAMING || menu != null || notice != null
+        if (!showPanel) panelAt = null
+        else if (panelAt == null) head?.let { panelAt = Quad.inFront(it, PANEL_WIDTH, PANEL_WIDTH * Panel.HEIGHT / Panel.WIDTH, 0.85f, drop = if (working) 0.2f else 0.05f) }
         panelAt?.let { targets[PANEL] = Target(it) }
         pointer.update(frame.hands, targets, frame.dt)
 
+        if (working) monitors.place(pointer.hand, frame.dt) else monitors.hide()
         panelAt?.let { if (panel.draw(content(), hoverButton)) xr().upload(PANEL, panel.bitmap) }
-        xr().place(MONITOR, m.takeIf { info != null }, 0)
-        xr().place(OPTIONS, dot?.let { it.copy(width = 0.022f, height = 0.022f) }.takeIf { phase == Phase.STREAMING }, 1)
-        xr().place(PANEL, panelAt, 2)
-        xr().place(CURSOR, cursor, 3)
+        xr().place(PANEL, panelAt, 100)
+        xr().place(CURSOR, cursor, 101)
     }
-
-    private fun placeMonitor(h: Pose, i: StreamInfo) = Quad.inFront(h, WIDTH, WIDTH * i.height / i.width, DISTANCE)
-
-    private fun toggleOptions() { optionsOpen = !optionsOpen; panelAt = null }
 
     // MARK: pointing
 
     private var cursor: Quad? = null
-    private val pointer = PointerLogic(object : PointerSink {
+    private val pointer: PointerLogic = PointerLogic(object : PointerSink {
+        /** The monitor whose picture this is, or null. */
+        private fun content(target: Int) = (target - Monitors.CONTENT).takeIf { target in Monitors.CONTENT until Monitors.GLASS }
         override fun hover(target: Int?, u: Float, v: Float) {
-            val quad = when (target) { MONITOR -> monitor; PANEL -> panelAt; else -> null }
             hoverButton = if (target == PANEL) panel.buttonAt(u, v) else -1
+            monitors.hover(target, u, v)
+            val quad = when (target) { null -> null; PANEL -> panelAt; else -> monitors.surface(target) }
             // Same apparent size at any distance.
             cursor = quad?.let { q -> val p = q.at(u, v, 0.004f); val s = 0.011f * max(0.3f, (p - (head?.position ?: p)).length); Quad(Pose(p, q.pose.rotation), s, s) }
         }
-        override fun move(target: Int, u: Float, v: Float) { if (target == MONITOR) client?.send(Msg.pointer(0, 0, 0, u, v)) }
+        override fun move(target: Int, u: Float, v: Float) { content(target)?.let { client?.send(Msg.pointer(it, 0, 0, u, v)) } }
         override fun down(target: Int, button: Int, u: Float, v: Float) {
-            when (target) {
-                MONITOR -> client?.send(Msg.pointer(0, 1, button, u, v))
-                PANEL -> pressedButton = panel.buttonAt(u, v)
-                OPTIONS -> toggleOptions()
+            when {
+                target == PANEL -> pressedButton = panel.buttonAt(u, v)
+                target >= Monitors.GLASS -> if (button == 0) monitors.down(target - Monitors.GLASS, u, v, hand())
+                else -> content(target)?.let { client?.send(Msg.pointer(it, 1, button, u, v)) }
             }
         }
         override fun up(target: Int, button: Int, u: Float, v: Float) {
-            when (target) {
-                MONITOR -> client?.send(Msg.pointer(0, 2, button, u, v))
-                PANEL -> { val b = panel.buttonAt(u, v); if (b >= 0 && b == pressedButton) content().buttons.getOrNull(b)?.action?.invoke(); pressedButton = -1 }
+            when {
+                target == PANEL -> { val b = panel.buttonAt(u, v); if (b >= 0 && b == pressedButton) content().buttons.getOrNull(b)?.action?.invoke(); pressedButton = -1 }
+                target >= Monitors.GLASS -> monitors.up()
+                else -> content(target)?.let { client?.send(Msg.pointer(it, 2, button, u, v)) }
             }
         }
         override fun scroll(target: Int, dx: Float, dy: Float) {
-            val q = monitor ?: return
-            val i = info ?: return
-            // Slightly faster than the hand, or long pages take forever.
-            val points = i.width / q.width * 0.75f * 2f
-            if (target == MONITOR) client?.send(Msg.scroll(dx * points, dy * points))
+            val m = content(target)?.let(monitors.model::spec) ?: return
+            // Faster than the hand, or long pages take forever.
+            val points = m.points.width / m.width * 2f
+            client?.send(Msg.scroll(dx * points, dy * points))
         }
     })
+    private fun hand(): Hand = pointer.hand
 
     // MARK: keyboard and mouse paired to the headset (called on the main thread)
 
     private val keysDown = HashSet<Int>()
-    val takesKeys get() = client != null && info != null
+    val takesKeys get() = client != null && phase == Phase.STREAMING
     fun key(code: Int, state: Int) {
         synchronized(keysDown) { if (state == 0) keysDown -= code else keysDown += code }
         client?.send(Msg.key(code, state))
@@ -164,6 +171,7 @@ class Workspace(private val store: MacStore, private val firstHost: String?, pri
 
     private fun connect(mac: FoundMac) {
         target = mac
+        if (phase != Phase.RECONNECTING) QuestLog.write("Connecting")
         if (phase != Phase.RECONNECTING) phase = Phase.CONNECTING
         lateinit var c: MacClient
         c = MacClient(mac.address, store.me, mac.id.ifEmpty { null }, store, object : MacClient.Events {
@@ -173,61 +181,57 @@ class Workspace(private val store: MacStore, private val firstHost: String?, pri
                 store.last = mac.id
                 target?.let { t -> store.remember(mac.id, t.address); target = t.copy(id = mac.id, name = mac.name) }
                 phase = Phase.STREAMING
-                notice = "Waiting for the Mac's screen…"
+                notice = null
+                panelAt = null
+                QuestLog.write("Connected, ${health()}")
+                QuestLog.attach(c::send)
+                monitors.connected()
             }
-            override fun onStream(info: StreamInfo) = mine { openStream(info, c) }
-            override fun onStreamStop(stream: Int) = mine { closeDecoder() }
-            override fun onFrame(stream: Int, frame: Frame) { if (client === c) decoder?.submit(frame) }
-            override fun onNotice(text: String) = mine { notice = text }
-            override fun onClosed(reason: String) = mine { closed(reason, c.endedByMac) }
+            override fun onStream(info: StreamInfo) = mine { monitors.onStream(info, c) }
+            override fun onStreamStop(stream: Int) = mine { monitors.onStreamStop(stream) }
+            override fun onFrame(stream: Int, frame: Frame) { if (client === c) monitors.submit(stream, frame) }
+            override fun onNotice(text: String) = mine { QuestLog.write("The Mac says: $text"); notice = text; panelAt = null }
+            override fun onMonitors(state: MacMonitors) = mine { monitors.onMonitors(state) }
+            override fun onStatus(status: MacStatus) = mine { QuestLog.write("Mac: $status") }
+            override fun onActive(monitor: Int?) = mine { monitors.onActive(monitor) }
+            override fun onClosed(reason: String, bye: String?) = mine { closed(reason, bye, c.endedByMac) }
         })
         client = c
         c.start()
     }
 
-    private fun openStream(i: StreamInfo, c: MacClient) {
-        info = i
-        notice = null
-        monitor = monitor?.let { it.copy(height = it.width * i.height / i.width) }
-        if (surface != null && surfaceSize == i.width to i.height) openDecoder(c)
-        else { closeDecoder(); surface = null; surfaceSize = i.width to i.height; xr().createSurface(MONITOR, i.width, i.height) }
-    }
-
-    override fun onSurface(id: Int, surface: Surface) { this.surface = surface; client?.let(::openDecoder) }
-
-    private fun openDecoder(c: MacClient) {
-        closeDecoder()
-        val i = info ?: return
-        decoder = VideoDecoder(i.width, i.height, surface ?: return) { c.requestKeyframe() }.also { it.macTimeUs = c::macTimeUs }
-    }
-
-    private fun closeDecoder() { val d = decoder; decoder = null; d?.stop() }
-    override fun onSurfacesLost() { client?.close(); closeDecoder() }
-
-    private fun closed(reason: String, ended: Boolean) {
+    private fun closed(reason: String, bye: String?, ended: Boolean) {
+        if (phase != Phase.RECONNECTING || reason != failure) QuestLog.write("Closed: $reason")
+        QuestLog.detach()
         client = null
-        closeDecoder()
+        menu = null
+        pointer.release()
+        monitors.disconnected()
+        failure = reason
+        needsPairing = bye == "forgotten" || Problem.PAIRING_LOST.code in reason
         val known = target?.let { store.secret(it.id) != null } ?: false
-        if (known && !ended && "pair again" !in reason && "version" !in reason) {
-            // Keep the monitor where it is and come back by ourselves.
+        if (known && !ended && !needsPairing && Problem.VERSION.code !in reason) {
+            // Keep the monitors where they are and come back by ourselves.
             phase = Phase.RECONNECTING
-            failure = reason
             retryAt = now() + 700
-        } else { phase = Phase.FAILED; failure = reason; info = null }
+        } else { phase = Phase.FAILED; panelAt = null; monitors.closeVideo() }
     }
 
     private fun disconnect() {
         val c = client
         client = null
         c?.close()
-        closeDecoder()
-        info = null; monitor = null; target = null; notice = null; optionsOpen = false; panelAt = null
+        QuestLog.write("Disconnected by the person")
+        QuestLog.detach()
+        monitors.disconnected()
+        monitors.closeVideo()
+        target = null; notice = null; menu = null; panelAt = null
         phase = Phase.SEARCHING
     }
 
-    /** The headset was taken off or another app opened. */
-    fun pause() { paused = true; releaseKeys(); client?.close("Paused") }
-    fun resume() { paused = false }
+    /** The headset was taken off or another app opened. The Mac keeps the monitors for a while. */
+    fun pause() { paused = true; QuestLog.write("Paused"); releaseKeys(); client?.close("Paused", "paused") }
+    fun resume() { paused = false; QuestLog.write("Resumed") }
 
     // MARK: panel
 
@@ -248,18 +252,33 @@ class Workspace(private val store: MacStore, private val firstHost: String?, pri
             Phase.FAILED -> PanelContent(
                 "Not connected", failure,
                 buttons = listOfNotNull(
-                    target?.let { t -> button("Try again", true) { if ("pair again" in failure) store.forget(t.id); phase = Phase.CONNECTING; connect(t) } },
+                    target?.let { t -> button("Try again", true) { if (needsPairing) store.forget(t.id); phase = Phase.CONNECTING; connect(t) } },
                     button("Choose a Mac") { disconnect() },
                 ),
             )
-            Phase.STREAMING -> PanelContent(
-                notice?.let { "One thing to fix" }?.takeIf { info != null || "…" !in notice!! } ?: name, notice ?: statsLine,
-                buttons = listOfNotNull(
-                    if (info != null) button("Move monitor in front of me", true) { monitor = null; optionsOpen = false; notice = null } else null,
-                    if (info != null) button("Close") { optionsOpen = false; notice = null } else null,
-                    button("Disconnect") { disconnect() },
-                ),
-            )
+            Phase.STREAMING -> {
+                val id = menu
+                val m = id?.let(monitors.model::spec)
+                val n = notice
+                val close = button("Close") { menu = null; notice = null }
+                when {
+                    n != null -> PanelContent("One thing to fix", n, buttons = listOf(close, button("Disconnect") { disconnect() }))
+                    m != null -> PanelContent(m.name, "", buttons = listOfNotNull(
+                        button("Turn it toward me") { monitors.straighten(m.id) },
+                        // The MacBook's own screen has a fixed shape.
+                        if (m.id == MonitorSpec.MAIN) null else button(if (m.mode == ResizeMode.SCALE) "Resizing: everything gets bigger" else "Resizing: more space, same text size") { monitors.toggleMode(m.id) },
+                        if (m.id == MonitorSpec.MAIN) null else button(if (m.lockRatio) "Shape: locked" else "Shape: free") { monitors.toggleLock(m.id) },
+                        button(if (m.id == MonitorSpec.MAIN) "Turn Main Screen off" else "Remove this monitor") { menu = null; monitors.remove(m.id) },
+                        button("More…") { menu = GENERAL },
+                        close,
+                    ))
+                    else -> PanelContent(name, statsLine, buttons = listOf(
+                        button("Move everything in front of me", true) { menu = null; monitors.recenter() },
+                        button("Disconnect and restore the Mac's displays") { disconnect() },
+                        close,
+                    ))
+                }
+            }
         }
     }
 
@@ -267,16 +286,23 @@ class Workspace(private val store: MacStore, private val firstHost: String?, pri
         val seconds = (now - statsAt) / 1000.0
         statsAt = now
         val c = client ?: return
-        val delays = decoder?.takeDelays() ?: return
-        val fps = delays.size / seconds
-        val p50 = delays.getOrNull(delays.size / 2)
-        val p95 = delays.getOrNull((delays.size * 0.95).toInt())
+        if (phase != Phase.STREAMING) return
         fun ms(v: Double?) = v?.let { String.format(Locale.US, "%.0f", it) } ?: "–"
+        val streams = JSONObject()
+        val lines = ArrayList<String>()
+        for ((id, delays) in monitors.takeDelays().toSortedMap()) {
+            val p50 = delays.getOrNull(delays.size / 2)
+            val p95 = delays.getOrNull((delays.size * 0.95).toInt())
+            val fps = delays.size / seconds
+            streams.put("$id", JSONObject().put("fps", (fps * 10).toInt() / 10.0).put("delayP50", p50?.toInt() ?: JSONObject.NULL).put("delayP95", p95?.toInt() ?: JSONObject.NULL).put("lost", c.stats(id).first))
+            lines += String.format(Locale.US, "%s: %.0f fps, delay %s ms, slowest %s ms", monitors.model.spec(id)?.name ?: "$id", fps, ms(p50), ms(p95))
+        }
         // Drawing the panel every second is only worth it while it's open.
-        if (optionsOpen) statsLine = String.format(Locale.US, "%.0f new frames a second\nDelay from Mac screen to headset decoder: %s ms typical, %s ms slowest 5%%\nWi-Fi round trip: %.1f ms, frames lost: %d", fps, ms(p50), ms(p95), c.roundTripMs, c.lostFrames)
-        val json = String.format(Locale.US, "{\"fps\":%.1f,\"delayP50\":%s,\"delayP95\":%s,\"rtt\":%.2f,\"lost\":%d,\"resends\":%d}", fps, ms(p50).replace("–", "null"), ms(p95).replace("–", "null"), c.roundTripMs, c.lostFrames, c.resends)
-        c.send(Msg.stats(json))
-        Log.i("QuestMac", "stats $json")
+        if (menu == GENERAL) statsLine = (lines + String.format(Locale.US, "Wi-Fi round trip %.1f ms, frames lost %d", c.roundTripMs, c.lostFrames)).joinToString("\n")
+        val json = JSONObject().put("rtt", (c.roundTripMs * 100).toInt() / 100.0).put("lost", c.lostFrames).put("resends", c.resends).put("streams", streams)
+        c.send(Msg.stats(json.toString()))
+        // Often enough to see a trend, seldom enough to keep the log short.
+        if (reports++ % 10 == 0) QuestLog.write("$json, ${health()}")
     }
 
     private fun now() = System.nanoTime() / 1_000_000

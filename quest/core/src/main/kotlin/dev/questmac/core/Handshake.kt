@@ -62,7 +62,7 @@ class ClientHandshake(
 
     fun finish(reply: ByteArray): ByteArray {
         val j = JSONObject(String(reply))
-        if (j.optInt("v") != VERSION) throw ProtocolException("The Mac app is a different version. Update both apps.")
+        if (j.optInt("v") != VERSION) throw ProtocolException(Problem.VERSION.says("The Mac app is a different version. Update both apps."))
         mac = Identity(j.getString("id"), j.optString("name", "Mac").take(64))
         val macPub = unb64(j.getString("pub"))
         val macNonce = unb64(j.getString("nonce"))

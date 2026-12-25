@@ -1,9 +1,9 @@
 package dev.questmac
 
-import android.util.Log
 import android.view.Surface
 import dev.questmac.core.Frame
 import dev.questmac.core.MacClient
+import dev.questmac.core.Problem
 import dev.questmac.core.StreamInfo
 import dev.questmac.core.SwapState
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -37,6 +37,9 @@ class VideoLayers(private val xr: () -> XrHost, private val note: (String) -> Un
 
     private val aliveLock = Object()
     private var alive = 0
+
+    /** Every monitor that has a video, or is getting one. */
+    val streams: Set<Int> get() = slots.keys.toSet()
 
     /** Starts showing a video, or replaces the one this monitor has. */
     fun open(info: StreamInfo, client: MacClient) {
@@ -76,7 +79,7 @@ class VideoLayers(private val xr: () -> XrHost, private val note: (String) -> Un
     }
 
     fun onSurfaceFailed(id: Int, why: String) {
-        Log.w("QuestMac", why)
+        QuestLog.write(why)
         val (slot, tile) = find(id) ?: return
         giveUp(slot, tile)
     }
@@ -111,7 +114,7 @@ class VideoLayers(private val xr: () -> XrHost, private val note: (String) -> Un
         synchronized(aliveLock) {
             while (alive > 0) {
                 val left = (end - System.nanoTime()) / 1_000_000
-                if (left <= 0) { Log.w("QuestMac", "A decoder did not stop in time"); break }
+                if (left <= 0) { QuestLog.write("A decoder did not stop in time"); break }
                 aliveLock.wait(left)
             }
         }
@@ -133,7 +136,7 @@ class VideoLayers(private val xr: () -> XrHost, private val note: (String) -> Un
         synchronized(aliveLock) { alive++ }
         d.macTimeUs = client::macTimeUs
         d.onFirstFrame = { done += { if (tile.decoder === d) slot.swap.firstFrame(tile.layer) } }
-        d.onFailed = { why -> done += { if (tile.decoder === d) { Log.w("QuestMac", "Decoder gave up: $why"); giveUp(slot, tile) } } }
+        d.onFailed = { why -> done += { if (tile.decoder === d) { QuestLog.write("Decoder gave up: $why"); giveUp(slot, tile) } } }
         tile.decoder = d
         publish()
     }
@@ -143,7 +146,7 @@ class VideoLayers(private val xr: () -> XrHost, private val note: (String) -> Un
         if (slot.swap.failed(tile.layer)) discard(slot, tile.layer) else free(tile) {}
         publish()
         tile.client.closeStream(stream)
-        if (broken.add(stream)) note("This headset can't show another monitor right now. Remove one or make one smaller.")
+        if (broken.add(stream)) note(FULL)
     }
 
     private fun discard(slot: Slot, layer: Int) {
@@ -173,5 +176,8 @@ class VideoLayers(private val xr: () -> XrHost, private val note: (String) -> Un
         }
     }
 
-    private companion object { const val FIRST_LAYER = 1000 }
+    companion object {
+        private const val FIRST_LAYER = 1000
+        val FULL = Problem.TOO_MANY_PICTURES.says("This headset can't show another monitor right now. Remove one or make one smaller.")
+    }
 }

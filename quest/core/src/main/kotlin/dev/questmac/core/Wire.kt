@@ -26,6 +26,7 @@ object Msg {
     const val VIEW = 52
     const val ACTIVE = 53
     const val MAC_STATUS = 65
+    const val LOG = 70
 
     private fun build(type: Int, size: Int, fill: ByteBuffer.() -> Unit): ByteArray =
         ByteBuffer.allocate(1 + size).put(type.toByte()).apply(fill).array()
@@ -57,6 +58,9 @@ object Msg {
     }
 
     fun bye(reason: String, text: String = ""): ByteArray = json(BYE, JSONObject().put("reason", reason).put("text", text))
+
+    /** Lines of the headset's own log. [first] when they replace what the Mac has. */
+    fun log(first: Boolean, text: ByteArray): ByteArray = byteArrayOf(LOG.toByte(), if (first) 1 else 0) + text
 
     fun json(type: Int, body: JSONObject): ByteArray = byteArrayOf(type.toByte()) + body.toString().toByteArray(Charsets.UTF_8)
 }
@@ -101,7 +105,7 @@ class FramePipe(private val input: DataInputStream, private val output: OutputSt
         val body = ByteArray(n).also(input::readFully)
         val key = receive ?: return body
         return try { key.open(received++, body) } catch (e: java.security.GeneralSecurityException) {
-            throw ProtocolException("The Mac couldn't be verified. Forget this Mac and pair again.")
+            throw ProtocolException(Problem.PAIRING_LOST.says("The Mac couldn't be verified. Forget this Mac and pair again."))
         }
     }
 }

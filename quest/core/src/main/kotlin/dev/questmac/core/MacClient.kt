@@ -33,10 +33,8 @@ class MacClient(
         fun onMedia(type: Int, body: ByteBuffer) {}
         /** Every type the client doesn't handle itself, without the type byte. */
         fun onMessage(type: Int, body: ByteArray) {}
-        /** Replaced by onClosed(reason, bye); removed with the old forms. */
-        fun onClosed(reason: String) {}
         /** Always the last callback, exactly once. [bye] is the reason of a goodbye sent or received, null for a dropout. */
-        fun onClosed(reason: String, bye: String?) = onClosed(reason)
+        fun onClosed(reason: String, bye: String?)
     }
 
     private val socket = Socket()
@@ -88,14 +86,14 @@ class MacClient(
             while (!closed) handle(pipe.read())
             "Disconnected."
         } catch (e: SocketTimeoutException) {
-            if (this::pipe.isInitialized) "The Mac stopped responding. It may be asleep or on another network." else "Couldn't reach the Mac. Check that both are on the same Wi-Fi."
+            if (this::pipe.isInitialized) Problem.MAC_SILENT.says("The Mac stopped responding. It may be asleep or on another network.") else Problem.MAC_UNREACHABLE.says("Couldn't reach the Mac. Check that both are on the same Wi-Fi.")
         } catch (e: java.net.ConnectException) {
-            "Couldn't reach the Mac. Check that QuestMac is running on it."
+            Problem.APP_NOT_RUNNING.says("Couldn't reach the Mac. Check that QuestMac is running on it.")
         } catch (e: IOException) {
             // It hung up before a single readable message: its half of the pairing is gone or different.
-            if (this::keys.isInitialized && keys.paired && !verified) "The pairing with this Mac no longer matches. Choose Try again to pair again."
-            else "The Mac closed the connection."
-        } catch (e: Exception) { e.message ?: "The connection failed." }
+            if (this::keys.isInitialized && keys.paired && !verified) Problem.PAIRING_LOST.says("The pairing with this Mac no longer matches. Choose Try again to pair again.")
+            else Problem.MAC_HUNG_UP.says("The Mac closed the connection.")
+        } catch (e: ProtocolException) { e.message!! } catch (e: Exception) { Problem.CONNECTION.says("The connection failed: ${e.message ?: e}") }
         end(reason, null)
         shutdown()
         events.onClosed(closeReason ?: reason, byeReason)
@@ -176,7 +174,7 @@ class MacClient(
     fun send(m: ByteArray) { if (!closed) outbox.offer(m) }
 
     /** Asks the Mac for a fresh keyframe on one stream. */
-    fun requestKeyframe(stream: Int = 1) { media?.send(Udp.keyframe(stream)) }
+    fun requestKeyframe(stream: Int) { media?.send(Udp.keyframe(stream)) }
 
     /** One plaintext datagram over the UDP link, for the microphone. */
     fun sendMedia(plain: ByteArray) { media?.send(plain) }

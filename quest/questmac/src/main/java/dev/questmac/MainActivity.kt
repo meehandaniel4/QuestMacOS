@@ -1,8 +1,13 @@
 package dev.questmac
 
 import android.app.Activity
+import android.app.ActivityManager
+import android.app.ApplicationExitInfo
 import android.net.wifi.WifiManager
+import android.os.BatteryManager
+import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.util.Log
 import android.view.InputDevice
 import android.view.KeyEvent
@@ -11,6 +16,8 @@ import android.view.View
 import android.view.WindowManager
 import android.widget.Toast
 import dev.questmac.core.MacKeys
+import dev.questmac.core.Problem
+import java.io.File
 
 class MainActivity : Activity() {
     private lateinit var workspace: Workspace
@@ -21,11 +28,12 @@ class MainActivity : Activity() {
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        workspace = Workspace(MacStore(this), intent.getStringExtra("host")) { host }
+        startLog()
+        workspace = Workspace(MacStore(this), LayoutFile(filesDir), intent.getStringExtra("host"), ::health) { host }
         host = XrHost(this, object : XrHost.Events by workspace {
             override fun onEnded(error: String?) {
                 runOnUiThread {
-                    if (error != null) { Log.e("QuestMac", error); Toast.makeText(this@MainActivity, error, Toast.LENGTH_LONG).show() }
+                    if (error != null) { QuestLog.write(Problem.HEADSET_DISPLAY.says(error)); Toast.makeText(this@MainActivity, Problem.HEADSET_DISPLAY.says(error), Toast.LENGTH_LONG).show() }
                     finish()
                 }
             }
@@ -35,6 +43,30 @@ class MainActivity : Activity() {
         discovery = Discovery(this) { workspace.found(it) }
         setContentView(MouseView())
         host.start()
+    }
+
+    /** Android/data/dev.questmac/files/logs, where a computer can copy it over USB. */
+    private fun startLog() {
+        QuestLog.open(File(getExternalFilesDir(null) ?: filesDir, "logs"))
+        val app = packageManager.getPackageInfo(packageName, 0)
+        QuestLog.write("QuestMac ${app.versionName} on ${Build.MODEL}, Android ${Build.VERSION.RELEASE}, build ${Build.DISPLAY}")
+        // How the last run ended. This also catches crashes in native code, which no handler sees.
+        getSystemService(ActivityManager::class.java).getHistoricalProcessExitReasons(packageName, 0, 1).firstOrNull()?.let { e ->
+            val crashed = e.reason in listOf(ApplicationExitInfo.REASON_CRASH, ApplicationExitInfo.REASON_CRASH_NATIVE, ApplicationExitInfo.REASON_ANR, ApplicationExitInfo.REASON_LOW_MEMORY)
+            val text = "The last run ended at ${java.util.Date(e.timestamp)}, reason ${e.reason}, status ${e.status}, ${e.pss / 1024} MB: ${e.description ?: "no details"}"
+            QuestLog.write(if (crashed) Problem.CRASHED.says(text) else text)
+        }
+        val before = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { t, e ->
+            QuestLog.writeNow(Problem.CRASHED.says("Crashed on ${t.name}") + "\n" + Log.getStackTraceString(e))
+            before?.uncaughtException(t, e)
+        }
+    }
+
+    /** Battery and heat, for the log. */
+    private fun health(): String {
+        val battery = getSystemService(BatteryManager::class.java)
+        return "battery ${battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)}%, charging ${battery.isCharging}, heat ${getSystemService(PowerManager::class.java).currentThermalStatus}"
     }
 
     override fun onStart() { super.onStart(); wifi.acquire(); workspace.resume(); discovery.start() }

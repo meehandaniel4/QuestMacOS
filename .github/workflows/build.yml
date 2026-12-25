@@ -36,7 +36,7 @@ jobs:
         if: always()
         with:
           name: live-video
-          path: quest/core/build/live.h265
+          path: quest/core/build/live*.h265
           if-no-files-found: ignore
   mac-probe:
     if: ${{ !startsWith(github.ref, 'refs/tags/') }}

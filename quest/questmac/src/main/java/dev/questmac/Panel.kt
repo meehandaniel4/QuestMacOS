@@ -24,7 +24,7 @@ data class PanelContent(val title: String, val body: String, val big: String? = 
 class Panel {
     companion object {
         const val WIDTH = 960
-        const val HEIGHT = 640
+        const val HEIGHT = 760
         private const val PAD = 56f
         private const val BUTTON = 76f
 
