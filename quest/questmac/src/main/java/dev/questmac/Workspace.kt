@@ -20,7 +20,7 @@ import kotlin.math.max
  * Everything the person sees and does. State belongs to the XR thread; other threads
  * hand over work with post(), which runs at the start of the next frame.
  */
-class Workspace(private val store: MacStore, private val xr: () -> XrHost) : XrHost.Events {
+class Workspace(private val store: MacStore, private val firstHost: String?, private val xr: () -> XrHost) : XrHost.Events {
     private companion object {
         const val MONITOR = 0
         const val PANEL = 1
@@ -67,7 +67,7 @@ class Workspace(private val store: MacStore, private val xr: () -> XrHost) : XrH
     override fun onReady() {
         xr().upload(OPTIONS, Panel.dot(64, Color.argb(230, 255, 255, 255), Color.argb(120, 0, 0, 0)))
         xr().upload(CURSOR, Panel.dot(64, Color.argb(255, 255, 255, 255), Color.argb(200, 0, 0, 0)))
-        store.last?.let(store::saved)?.let(::connect)
+        (firstHost?.let { store.at(it) } ?: store.last?.let(store::saved))?.let(::connect)
     }
 
     override fun onNote(text: String) { Log.i("QuestMac", text) }
@@ -165,7 +165,7 @@ class Workspace(private val store: MacStore, private val xr: () -> XrHost) : XrH
         target = mac
         if (phase != Phase.RECONNECTING) phase = Phase.CONNECTING
         lateinit var c: MacClient
-        c = MacClient(mac.address, store.me, mac.id, store, object : MacClient.Events {
+        c = MacClient(mac.address, store.me, mac.id.ifEmpty { null }, store, object : MacClient.Events {
             private fun mine(work: () -> Unit) = post { if (client === c) work() }
             override fun onPairing(mac: Identity, code: String) = mine { phase = Phase.PAIRING; this@Workspace.code = code; confirmed = false }
             override fun onConnected(mac: Identity) = mine {
@@ -198,8 +198,6 @@ class Workspace(private val store: MacStore, private val xr: () -> XrHost) : XrH
         closeDecoder()
         val i = info ?: return
         decoder = VideoDecoder(i.width, i.height, surface ?: return) { c.requestKeyframe() }.also { it.macTimeUs = c::macTimeUs }
-        // Frames that came before the decoder was ready are gone.
-        c.requestKeyframe()
     }
 
     private fun closeDecoder() { val d = decoder; decoder = null; d?.stop() }

@@ -38,6 +38,10 @@ class MacStore(context: Context) : SecretStore {
         prefs.edit().putString("mac.$id", j.toString()).apply()
     }
     fun saved(id: String): FoundMac? = entry(id)?.takeIf { it.has("host") }?.let { FoundMac(id, it.optString("name", "Mac"), InetSocketAddress(it.getString("host"), it.getInt("port"))) }
+    /** The saved Mac at this address, or one with an unknown id. */
+    fun at(host: String, port: Int = 47820): FoundMac =
+        prefs.all.keys.filter { it.startsWith("mac.") }.firstNotNullOfOrNull { k -> saved(k.removePrefix("mac."))?.takeIf { it.address.hostString == host } }
+            ?: FoundMac("", host, InetSocketAddress(host, port))
     fun forget(id: String) { prefs.edit().remove("mac.$id").apply(); if (last == id) last = null }
 }
 

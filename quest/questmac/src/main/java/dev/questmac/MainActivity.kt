@@ -1,6 +1,7 @@
 package dev.questmac
 
 import android.app.Activity
+import android.net.wifi.WifiManager
 import android.os.Bundle
 import android.util.Log
 import android.view.InputDevice
@@ -15,11 +16,12 @@ class MainActivity : Activity() {
     private lateinit var workspace: Workspace
     private lateinit var host: XrHost
     private lateinit var discovery: Discovery
+    private lateinit var wifi: WifiManager.WifiLock
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        workspace = Workspace(MacStore(this)) { host }
+        workspace = Workspace(MacStore(this), intent.getStringExtra("host")) { host }
         host = XrHost(this, object : XrHost.Events by workspace {
             override fun onEnded(error: String?) {
                 runOnUiThread {
@@ -28,13 +30,15 @@ class MainActivity : Activity() {
                 }
             }
         })
+        // Stops Wi-Fi power saving from adding delay while the app is in use.
+        wifi = getSystemService(WifiManager::class.java).createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "questmac")
         discovery = Discovery(this) { workspace.found(it) }
         setContentView(MouseView())
         host.start()
     }
 
-    override fun onStart() { super.onStart(); workspace.resume(); discovery.start() }
-    override fun onStop() { discovery.stop(); workspace.pause(); super.onStop() }
+    override fun onStart() { super.onStart(); wifi.acquire(); workspace.resume(); discovery.start() }
+    override fun onStop() { wifi.release(); discovery.stop(); workspace.pause(); super.onStop() }
     override fun onDestroy() { host.stop(); super.onDestroy() }
 
     override fun dispatchKeyEvent(e: KeyEvent): Boolean {

@@ -42,7 +42,8 @@ class MacClient(
     private var macConfirmed = false
     private var connected = false
     private val outbox = LinkedBlockingQueue<ByteArray>()
-    private var video: VideoReceiver? = null
+    @Volatile private var video: VideoReceiver? = null
+    @Volatile private var verified = false
     private val clock = ClockSync()
 
     val roundTripMs get() = clock.bestRttUs / 1000.0
@@ -75,7 +76,10 @@ class MacClient(
             if (this::pipe.isInitialized) "The Mac stopped responding. It may be asleep or on another network." else "Couldn't reach the Mac. Check that both are on the same Wi-Fi."
         } catch (e: java.net.ConnectException) {
             "Couldn't reach the Mac. Check that QuestMac is running on it."
-        } catch (e: IOException) { "The Mac closed the connection."
+        } catch (e: IOException) {
+            // It hung up before a single readable message: its half of the pairing is gone or different.
+            if (this::keys.isInitialized && keys.paired && !verified) "The pairing with this Mac no longer matches. Choose Try again to pair again."
+            else "The Mac closed the connection."
         } catch (e: Exception) { e.message ?: "The connection failed." }
         shutdown()
         events.onClosed(closeReason ?: reason)
@@ -101,6 +105,7 @@ class MacClient(
     }
 
     private fun handle(m: ByteArray) {
+        verified = true
         val b = ByteBuffer.wrap(m, 1, m.size - 1)
         when (m[0].toInt()) {
             Msg.PONG -> clock.pong(b.long, b.long, nowUs())

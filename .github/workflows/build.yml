@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
 concurrency:
   group: build-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 permissions:
   contents: read
 jobs:
@@ -13,8 +13,6 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/setup-java@v5
-        with: { distribution: temurin, java-version: 17 }
       - run: swift test
         working-directory: mac
       - run: scripts/make-app.sh
@@ -23,6 +21,13 @@ jobs:
         with:
           name: QuestMac-mac
           path: mac/build/QuestMac.zip
+  mac-live:
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with: { distribution: temurin, java-version: 17, cache: gradle }
       - name: Stream from the real app to the headset's network code
         working-directory: mac
         run: scripts/live-test.sh
@@ -32,6 +37,11 @@ jobs:
           name: live-video
           path: quest/core/build/live.h265
           if-no-files-found: ignore
+  mac-probe:
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
       # A cloud Mac is not the real target, but it catches regressions.
       - name: Hardware probe (informational)
         continue-on-error: true
@@ -47,7 +57,11 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-java@v5
-        with: { distribution: temurin, java-version: 17 }
+        with: { distribution: temurin, java-version: 17, cache: gradle }
+      # Maven Central sometimes refuses shared runners for a while.
+      - name: Build, retrying downloads
+        working-directory: quest
+        run: for i in 1 2 3 4; do ./gradlew --no-daemon -q :core:testClasses :app:assembleDebug :questmac:assembleDebug && break; [ $i = 4 ] && exit 1; sleep 45; done
       - run: ./gradlew --no-daemon :core:test :app:testDebugUnitTest :app:assembleDebug :questmac:assembleDebug
         working-directory: quest
       - uses: actions/upload-artifact@v4

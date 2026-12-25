@@ -26,6 +26,12 @@ class VideoDecoder(
     private var pts = 0L
     private var failures = 0
 
+    // Nothing can be shown until a keyframe arrives, and a request can get lost.
+    private val nag = object : Runnable {
+        override fun run() { if (codec == null && failures < 10) needKeyframe(); handler.postDelayed(this, 300) }
+    }
+    init { handler.post(nag) }
+
     private val lock = Any()
     private val delays = ArrayList<Double>()
     @Volatile var macTimeUs: () -> Long = { MacClient.nowUs() }
@@ -91,7 +97,7 @@ class VideoDecoder(
     private fun failed(e: Exception) {
         android.util.Log.w("QuestMac", "Decoder: $e")
         close()
-        if (failures++ < 10) handler.postDelayed(needKeyframe, 200L)
+        failures++
     }
 
     private fun restart() { close(); needKeyframe() }
@@ -109,7 +115,7 @@ class VideoDecoder(
 
     /** Returns once nothing writes to the surface any more. */
     fun stop() {
-        handler.post { close(); thread.quitSafely() }
+        handler.post { handler.removeCallbacks(nag); close(); thread.quitSafely() }
         thread.join()
     }
 }
