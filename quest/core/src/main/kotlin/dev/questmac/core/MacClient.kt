@@ -45,6 +45,10 @@ class MacClient(
     @Volatile private var video: VideoReceiver? = null
     @Volatile private var verified = false
     private val clock = ClockSync()
+    // One for the whole connection: a key must never be used twice with the same counter.
+    private val udpCounter = AtomicLong()
+    /** The Mac ended the session on purpose, so don't reconnect by yourself. */
+    @Volatile var endedByMac = false; private set
 
     val roundTripMs get() = clock.bestRttUs / 1000.0
     val lostFrames get() = video?.assembler?.lostFrames ?: 0
@@ -115,9 +119,10 @@ class MacClient(
                 val info = StreamInfo(j.getInt("stream"), j.getInt("width"), j.getInt("height"), j.getInt("fps"), j.getString("name"), j.getInt("udpPort"))
                 video?.stop()
                 events.onStream(info)
-                video = VideoReceiver(InetSocketAddress(socket.inetAddress, info.udpPort), info.stream, keys) { events.onFrame(info.stream, it) }
+                video = VideoReceiver(InetSocketAddress(socket.inetAddress, info.udpPort), info.stream, keys, udpCounter) { events.onFrame(info.stream, it) }
             }
             Msg.STREAM_STOP -> { video?.stop(); video = null; events.onStreamStop(m[1].toInt()) }
+            Msg.BYE -> { endedByMac = true; close(JSONObject(String(m, 1, m.size - 1)).getString("text")) }
             Msg.NOTICE -> events.onNotice(JSONObject(String(m, 1, m.size - 1)).getString("text"))
         }
     }
@@ -167,11 +172,10 @@ class ClockSync {
     }
 }
 
-class VideoReceiver(address: InetSocketAddress, private val stream: Int, keys: SessionKeys, emit: (Frame) -> Unit) {
+class VideoReceiver(address: InetSocketAddress, private val stream: Int, keys: SessionKeys, private val counter: AtomicLong, emit: (Frame) -> Unit) {
     private val socket = DatagramSocket().apply { receiveBufferSize = 4 shl 20; soTimeout = 4; connect(address) }
     private val sealer = SealKey(keys.udpQ2M)
     private val opener = SealKey(keys.udpM2Q)
-    private val counter = AtomicLong()
     @Volatile private var stopped = false
     val assembler = FrameAssembler(stream, send = ::send, emit = emit)
     private val worker = thread(name = "video-in", priority = Thread.MAX_PRIORITY) { run() }

@@ -178,7 +178,7 @@ class Workspace(private val store: MacStore, private val firstHost: String?, pri
             override fun onStreamStop(stream: Int) = mine { closeDecoder() }
             override fun onFrame(stream: Int, frame: Frame) { if (client === c) decoder?.submit(frame) }
             override fun onNotice(text: String) = mine { notice = text }
-            override fun onClosed(reason: String) = mine { closed(reason) }
+            override fun onClosed(reason: String) = mine { closed(reason, c.endedByMac) }
         })
         client = c
         c.start()
@@ -203,11 +203,11 @@ class Workspace(private val store: MacStore, private val firstHost: String?, pri
     private fun closeDecoder() { val d = decoder; decoder = null; d?.stop() }
     override fun onSurfacesLost() { client?.close(); closeDecoder() }
 
-    private fun closed(reason: String) {
+    private fun closed(reason: String, ended: Boolean) {
         client = null
         closeDecoder()
         val known = target?.let { store.secret(it.id) != null } ?: false
-        if (known && "pair again" !in reason && "version" !in reason) {
+        if (known && !ended && "pair again" !in reason && "version" !in reason) {
             // Keep the monitor where it is and come back by ourselves.
             phase = Phase.RECONNECTING
             failure = reason

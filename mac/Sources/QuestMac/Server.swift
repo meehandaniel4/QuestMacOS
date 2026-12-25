@@ -128,7 +128,7 @@ final class Server: @unchecked Sendable {
         sender?.stop()
         sender = nil
         do {
-            let s = try VideoSender(stream: 0, keys: l.keys) { [weak self] in self?.monitor.requestKeyframe() }
+            let s = try VideoSender(stream: 0, keys: l.keys, counters: l.udp) { [weak self] in self?.monitor.requestKeyframe() }
             sender = s
             enqueue { [weak self] in
                 guard let self else { return }
@@ -206,6 +206,8 @@ final class Server: @unchecked Sendable {
     /// Ends the session and puts the Mac's displays back right away.
     func disconnect() {
         queue.async { [self] in
+            // Without this the headset would reconnect by itself.
+            active?.send(Outgoing.bye(reason: "user", text: "Disconnected on the Mac."))
             active?.close("Disconnected on the Mac")
             removal?.cancel()
             enqueue { [weak self] in await self?.monitor.remove() }

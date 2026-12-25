@@ -12,6 +12,7 @@ final class Link: @unchecked Sendable {
     private(set) var keys: SessionKeys!
     private(set) var lastHeard = Date()
     let opened = Date()
+    let udp = UDPCounters()
     var onPairing: ((Link) -> Void)?
     var onReady: ((Link) -> Void)?
     var onMessage: ((Link, Incoming) -> Void)?

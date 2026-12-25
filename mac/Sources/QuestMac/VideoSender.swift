@@ -4,6 +4,13 @@ import MacStream
 import QuestMacCore
 
 /// Sends one session's video over UDP and answers resend requests.
+/// UDP counters for one connection. A key must never be used twice with the same counter,
+/// so these outlive any single VideoSender. Only one sender at a time may use them.
+final class UDPCounters: @unchecked Sendable {
+    fileprivate var sent: UInt64 = 0
+    fileprivate var lastHello: UInt64?
+}
+
 /// State belongs to `queue`.
 final class VideoSender: @unchecked Sendable {
     let port: Int
@@ -14,12 +21,13 @@ final class VideoSender: @unchecked Sendable {
     private var source: DispatchSourceRead?
     private var timer: DispatchSourceTimer?
     private var peer: Data?
-    private var counter: UInt64 = 0, lastHello: UInt64?
+    private let counters: UDPCounters
     private var packetizer: Packetizer
     private var stopped = false
 
-    init(stream: Int, keys: SessionKeys, onKeyframe: @escaping () -> Void) throws {
+    init(stream: Int, keys: SessionKeys, counters: UDPCounters, onKeyframe: @escaping () -> Void) throws {
         self.onKeyframe = onKeyframe
+        self.counters = counters
         packetizer = Packetizer(stream: stream)
         sealer = SealKey(keys.udpM2Q)
         opener = SealKey(keys.udpQ2M)
@@ -73,9 +81,9 @@ final class VideoSender: @unchecked Sendable {
     }
 
     private func transmit(_ plain: Data) {
-        guard let peer, let body = try? sealer.seal(counter, plain) else { return }
-        var d = Data(withUnsafeBytes(of: counter.bigEndian) { Data($0) })
-        counter += 1
+        guard !stopped, let peer, let body = try? sealer.seal(counters.sent, plain) else { return }
+        var d = Data(withUnsafeBytes(of: counters.sent.bigEndian) { Data($0) })
+        counters.sent += 1
         d.append(body)
         d.withUnsafeBytes { b in
             peer.withUnsafeBytes { p in
@@ -96,8 +104,8 @@ final class VideoSender: @unchecked Sendable {
             switch request {
             case .hello:
                 // A recorded hello must not be able to redirect the video.
-                guard lastHello.map({ count > $0 }) ?? true else { continue }
-                lastHello = count
+                guard counters.lastHello.map({ count > $0 }) ?? true else { continue }
+                counters.lastHello = count
                 let address = withUnsafeBytes(of: &from) { Data($0.prefix(Int(len))) }
                 if address != peer { peer = address; onKeyframe() }
             case let .resend(_, frame, indexes): burst(packetizer.packets(frame: frame, indexes: indexes))

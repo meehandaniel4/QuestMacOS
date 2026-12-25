@@ -17,6 +17,7 @@ object Msg {
     const val MOUSE_BUTTON = 34
     const val STATS = 40
     const val NOTICE = 41
+    const val BYE = 42
 
     private fun build(type: Int, size: Int, fill: ByteBuffer.() -> Unit): ByteArray =
         ByteBuffer.allocate(1 + size).put(type.toByte()).apply(fill).array()

@@ -44,11 +44,12 @@ After that every TCP payload is AES-256-GCM. The nonce is 4 zero bytes and a u64
 | 34 mouse button | Q→M | u8 button, u8 down |
 | 40 stats | Q→M | JSON |
 | 41 notice | M→Q | JSON `{text}` to show the person |
+| 42 bye | M→Q | JSON `{reason, text}`, sent before closing on purpose. The headset doesn't reconnect by itself. |
 
 The headset pings every second. Either side gives up after 4 silent seconds.
 
 ## UDP datagrams: `u64 counter | AES-256-GCM(plaintext)`
-The counter gives the nonce and is never reused, even for a resent packet. Plaintext:
+The counter gives the nonce and is never reused, even for a resent packet or a restarted stream. Plaintext:
 
 | First byte | Direction | Rest |
 |---|---|---|

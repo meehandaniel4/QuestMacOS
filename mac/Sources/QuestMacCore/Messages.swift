@@ -73,6 +73,8 @@ public enum Outgoing {
     public static let pairConfirmed = Data([10])
     public static func streamStart(_ info: StreamInfo) -> Data { Data([20]) + (try! JSONEncoder().encode(info)) }
     public static func streamStop(_ stream: Int) -> Data { Data([21, UInt8(stream)]) }
+    /// Sent before closing on purpose, so the headset doesn't reconnect.
+    public static func bye(reason: String, text: String) -> Data { Data([42]) + (try! JSONEncoder().encode(["reason": reason, "text": text])) }
     public static func notice(_ text: String) -> Data { Data([41]) + (try! JSONEncoder().encode(["text": text])) }
 }
 
