@@ -5,7 +5,8 @@ import QuestMacCore
 
 /// Turns headset input into Mac events. Used from one queue.
 final class InputInjector {
-    var displayID: CGDirectDisplayID = 0
+    /// Where each monitor is on the Mac's desktop, or nil for one that doesn't exist.
+    var frame: (Int) -> CGRect? = { _ in nil }
     private let source = CGEventSource(stateID: .combinedSessionState)
     private var buttons: Set<Int> = []
     private var keys: Set<UInt16> = []
@@ -17,9 +18,12 @@ final class InputInjector {
     func handle(_ m: Incoming) {
         guard Self.allowed else { return }
         switch m {
-        case let .pointer(_, kind, button, u, v):
-            let b = CGDisplayBounds(displayID)
-            guard b.width > 1 else { return }
+        case let .pointer(stream, kind, button, u, v):
+            guard let b = frame(stream), b.width > 1 else {
+                // The monitor went away in the middle of a click. Don't leave the button down.
+                if kind == .up { release(button, at: cursor) }
+                return
+            }
             let p = CGPoint(x: b.minX + CGFloat(u) * (b.width - 1), y: b.minY + CGFloat(v) * (b.height - 1))
             switch kind {
             case .move: move(to: p)

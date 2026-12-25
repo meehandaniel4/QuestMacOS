@@ -12,7 +12,8 @@ final class Link: @unchecked Sendable {
     private(set) var keys: SessionKeys!
     private(set) var lastHeard = Date()
     let opened = Date()
-    let udp = UDPCounters()
+    /// Closing on purpose for good, so the monitors go away at once instead of waiting for a reconnect.
+    var isFinal = false
     var onPairing: ((Link) -> Void)?
     var onReady: ((Link) -> Void)?
     var onMessage: ((Link, Incoming) -> Void)?
@@ -102,10 +103,19 @@ final class Link: @unchecked Sendable {
         write(sealed)
     }
 
-    private func write(_ body: Data) {
+    private func write(_ body: Data, done: (() -> Void)? = nil) {
         var d = Data(withUnsafeBytes(of: UInt32(body.count).bigEndian) { Data($0) })
         d.append(body)
-        connection.send(content: d, completion: .contentProcessed { _ in })
+        connection.send(content: d, completion: .contentProcessed { _ in done?() })
+    }
+
+    /// Says why, then closes, so the headset doesn't reconnect by itself.
+    func goodbye(_ reason: String, _ text: String) {
+        guard state == .pairing || state == .ready, let sealed = try? SealKey(keys.tcpM2Q).seal(sent, Outgoing.bye(reason: reason, text: text)) else { close(text); return }
+        sent += 1
+        write(sealed) { [weak self] in self?.close(text) }
+        // The network may be gone.
+        queue.asyncAfter(deadline: .now() + 0.3) { [weak self] in self?.close(text) }
     }
 
     func close(_ why: String) {

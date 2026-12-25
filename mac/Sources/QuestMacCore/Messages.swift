@@ -37,10 +37,6 @@ public struct StreamInfo: Codable, Equatable {
     public init(stream: Int, width: Int, height: Int, fps: Int, name: String, firstFrame: Int = 1, codec: String = "hevc") {
         self.stream = stream; self.width = width; self.height = height; self.fps = fps; self.name = name; self.firstFrame = firstFrame; self.codec = codec
     }
-    // removed in phase2-09
-    public init(stream: Int, width: Int, height: Int, fps: Int, name: String, udpPort: Int) {
-        self.init(stream: stream, width: width, height: height, fps: fps, name: name)
-    }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.init(stream: try c.decode(Int.self, forKey: .stream), width: try c.decode(Int.self, forKey: .width),

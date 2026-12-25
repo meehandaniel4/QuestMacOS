@@ -37,9 +37,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .starting: _ = add("Starting…")
         case .waiting: _ = add("Waiting for a headset")
         case let .pairing(n): _ = add("Pairing with \(n)…")
-        case let .streaming(n): _ = add("Connected to \(n)"); _ = add("Disconnect and Restore Displays", #selector(disconnect))
+        case let .streaming(n): _ = add("Connected to \(n)")
+        case .keeping: _ = add("Waiting for the headset. Your monitors are kept for 5 minutes.")
         case let .failed(why): _ = add(why)
         }
+        _ = add("Restore Displays Now", #selector(restore))
         menu.addItem(.separator())
         if !Permissions.shared.allGranted { _ = add("Permissions Needed…", #selector(showSetup)) }
         let headsets = server.store.headsets
@@ -53,14 +55,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             add("Paired Headsets").submenu = sub
         }
         _ = add("Setup…", #selector(showSetup))
+        _ = add("Save Logs…", #selector(saveLogs))
         menu.addItem(.separator())
         _ = add("Quit QuestMac", #selector(quit), key: "q")
     }
 
-    @objc private func disconnect() { server.disconnect() }
+    /// Ends any session, removes every virtual monitor and ends mirroring.
+    @objc private func restore() { server.restore() }
+
+    /// One file with both devices' logs, shown in Finder so it can be sent.
+    @objc private func saveLogs() {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = Result { try LogExport.save() }
+            DispatchQueue.main.async {
+                switch result {
+                case let .success(url): NSWorkspace.shared.activateFileViewerSelecting([url])
+                case let .failure(e): NSApp.activate(ignoringOtherApps: true); NSAlert(error: e).runModal()
+                }
+            }
+        }
+    }
     @objc private func forget(_ i: NSMenuItem) { if let id = i.representedObject as? String { server.forget(id) } }
-    // Virtual displays belong to helper processes that end with this one.
     @objc private func quit() { NSApp.terminate(nil) }
+
+    /// Put the displays back before leaving. If that hangs, leave anyway: the virtual displays
+    /// belong to helper processes that end with this one.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        var answered = false
+        let finish = { if !answered { answered = true; sender.reply(toApplicationShouldTerminate: true) } }
+        server.shutdown { DispatchQueue.main.async(execute: finish) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5, execute: finish)
+        return .terminateLater
+    }
 
     @objc private func showSetup() {
         if setup == nil {
@@ -124,7 +150,9 @@ struct SetupView: View {
             Divider()
             Text("Then open QuestMac on your Quest and pick this Mac. Both must be on the same Wi-Fi. If macOS asks about finding devices on your local network, allow it.")
                 .fixedSize(horizontal: false, vertical: true)
-            Text("QuestMac lives in the menu bar. Quit it there at any time to get your normal displays back.")
+            Text("With the lid closed it works on power. On battery that depends on your version of macOS.")
+                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Text("QuestMac lives in the menu bar. Choose Restore Displays Now there, or quit it, to get your normal displays back.")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
         .padding(24).frame(width: 460)

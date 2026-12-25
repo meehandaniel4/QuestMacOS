@@ -188,7 +188,7 @@ final class MonitorSet: @unchecked Sendable {
     }
 
     static func adjustedText(asked: Size, got: Size) -> String {
-        asked == got ? "" : "This monitor runs at \(got.width) by \(got.height), the closest size the Mac accepts."
+        asked == got ? "" : Problem.sizeRefused.says("This monitor runs at \(got.width) by \(got.height), the closest size the Mac accepts.")
     }
 
     /// The monitor that gets the menu bar: the wanted one, or the lowest that exists.
@@ -295,11 +295,11 @@ final class MonitorSet: @unchecked Sendable {
             log("Monitor \(m.id) failed: \(error.localizedDescription)")
             lock.withLock {
                 if screens.isEmpty {
-                    failures[m.id] = (asked, "The Mac couldn't make this monitor. Try again, or restart the Mac if it keeps happening.")
+                    failures[m.id] = (asked, Problem.monitorFailed.says("The Mac couldn't make this monitor. Try again, or restart the Mac if it keeps happening."))
                 } else {
                     // The others work, so this is most likely this Mac's limit.
                     max = screens.count + (mainOn ? 1 : 0)
-                    cause = "This Mac can't add more monitors than the \(max) it has now."
+                    cause = Problem.monitorLimit.says("This Mac can't add more monitors than the \(max) it has now.")
                     refused.insert(m.id)
                 }
             }
@@ -316,7 +316,7 @@ final class MonitorSet: @unchecked Sendable {
             screen.text = Self.adjustedText(asked: asked, got: got.points)
         } else if let mode = await offMain({ display.currentMode() }) {
             screen.points = Size(width: mode.width, height: mode.height); screen.retina = mode.isRetina
-            screen.text = "The Mac didn't accept that size. This monitor stays at \(mode.width) by \(mode.height)."
+            screen.text = Problem.sizeRefused.says("The Mac didn't accept that size. This monitor stays at \(mode.width) by \(mode.height).")
         }
         let done = screen
         lock.withLock { screens[m.id] = done }
@@ -371,7 +371,7 @@ final class MonitorSet: @unchecked Sendable {
             if !wantMain, let master {
                 if mirroredTo != master, mirrorRefused != master {
                     let done = await offMain { Arrangement.mirror(id, onto: master) }
-                    if done { mirroredTo = master; mirrorRefused = nil } else { mirrorRefused = master; log("macOS refused to hide the built-in screen") }
+                    if done { mirroredTo = master; mirrorRefused = nil } else { mirrorRefused = master; log(Problem.displayLayout.says("macOS refused to hide the built-in screen")) }
                     changedDisplays()
                 }
             } else if mirroredTo != nil { await endMirroring() }
@@ -388,7 +388,7 @@ final class MonitorSet: @unchecked Sendable {
         }
         if places != placed, !places.isEmpty {
             let list = places
-            if await offMain({ Arrangement.place(list) }) == false { log("macOS refused the monitor positions") }
+            if await offMain({ Arrangement.place(list) }) == false { log(Problem.displayLayout.says("macOS refused the monitor positions")) }
             lock.withLock { boundsStale = true }
             placed = places
         }
@@ -399,7 +399,7 @@ final class MonitorSet: @unchecked Sendable {
         mirroredTo = nil
         mirrorRefused = nil
         if let id = await offMain({ Arrangement.builtin() }), await offMain({ Arrangement.mirror(id, onto: nil) }) == false {
-            log("macOS refused to bring back the built-in screen")
+            log(Problem.displayLayout.says("macOS refused to bring back the built-in screen"))
         }
         changedDisplays()
     }
@@ -538,7 +538,7 @@ final class MonitorSet: @unchecked Sendable {
             restarts[id] = nil
             lock.withLock {
                 let asked = wanted?.monitors.first { $0.id == id }.map { Size(width: $0.w, height: $0.h) }
-                if let asked { failures[id] = (asked, "macOS stopped sharing this monitor: \(why)") }
+                if let asked { failures[id] = (asked, Problem.captureStopped.says("macOS stopped sharing this monitor: \(why)")) }
             }
         }
         wake()
@@ -557,7 +557,7 @@ final class MonitorSet: @unchecked Sendable {
                 return .init(id: m.id, state: "starting", w: m.w, h: m.h)
             }
             let available = builtin != nil
-            let text = !available ? "Open the MacBook's lid to use its own screen as a monitor." : (failures[0]?.text ?? mainText)
+            let text = !available ? Problem.lidClosed.says("Open the MacBook's lid to use its own screen as a monitor.") : (failures[0]?.text ?? mainText)
             let full = screens.count + (mainOn ? 1 : 0) >= max
             return MonitorsReport(rev: want.rev, max: max, why: full ? limitReason(max: max, cause: cause) : "", monitors: states,
                                   main: .init(available: available, on: mainOn, w: mainSize.width, h: mainSize.height, text: text))
