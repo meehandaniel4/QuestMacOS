@@ -6,7 +6,8 @@ import ScreenCaptureKit
 
 /// The virtual monitor and its capture. The display outlives a short disconnect,
 /// so windows stay where they are while the headset reconnects.
-final class Monitor {
+/// Calls must not overlap; Server runs them one after another.
+final class Monitor: @unchecked Sendable {
     static let fps = 60
     private var display: HostedDisplay?
     private var capture: Capture?

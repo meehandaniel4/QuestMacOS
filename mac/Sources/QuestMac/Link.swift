@@ -4,7 +4,7 @@ import QuestMacCore
 
 /// One headset's TCP connection: handshake, pairing, then sealed messages.
 /// Everything runs on `queue`.
-final class Link {
+final class Link: @unchecked Sendable {
     enum State { case hello, key, pairing, ready, closed }
 
     let connection: NWConnection

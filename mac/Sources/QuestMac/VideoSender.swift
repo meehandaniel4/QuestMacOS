@@ -4,7 +4,8 @@ import MacStream
 import QuestMacCore
 
 /// Sends one session's video over UDP and answers resend requests.
-final class VideoSender {
+/// State belongs to `queue`.
+final class VideoSender: @unchecked Sendable {
     let port: Int
     private let fd: Int32
     private let sealer, opener: SealKey
@@ -22,7 +23,8 @@ final class VideoSender {
         packetizer = Packetizer(stream: stream)
         sealer = SealKey(keys.udpM2Q)
         opener = SealKey(keys.udpQ2M)
-        fd = socket(AF_INET6, SOCK_DGRAM, 0)
+        let fd = socket(AF_INET6, SOCK_DGRAM, 0)
+        self.fd = fd
         guard fd >= 0 else { throw ProtocolError("Could not open a video socket") }
         var off: Int32 = 0, size: Int32 = 4 << 20, service = NET_SERVICE_TYPE_VI
         let len = socklen_t(MemoryLayout<Int32>.size)
@@ -41,8 +43,7 @@ final class VideoSender {
 
         let s = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
         s.setEventHandler { [weak self] in self?.receive() }
-        let descriptor = fd
-        s.setCancelHandler { Darwin.close(descriptor) }
+        s.setCancelHandler { Darwin.close(fd) }
         s.resume()
         source = s
         let t = DispatchSource.makeTimerSource(queue: queue)

@@ -5,7 +5,7 @@ import QuestMacCore
 
 /// Accepts headsets, runs pairing, and streams to one headset at a time.
 /// State lives on `queue`; callbacks to the interface arrive on the main queue.
-final class Server {
+final class Server: @unchecked Sendable {
     enum Status: Equatable { case starting, waiting, pairing(String), streaming(String), failed(String) }
     struct Pairing { let name, code: String; let answer: (Bool) -> Void }
 
@@ -48,7 +48,8 @@ final class Server {
             p.allowLocalEndpointReuse = true
             // A fixed port lets a headset connect by address if Bonjour is blocked.
             let l = try NWListener(using: p, on: 47820)
-            l.service = .init(name: name, type: "_questmac._tcp")
+            // The random id lets a paired headset recognize this Mac.
+            l.service = .init(name: name, type: "_questmac._tcp", txtRecord: NWTXTRecord(["id": store.macID]))
             l.newConnectionHandler = { [weak self] c in self?.accept(c) }
             l.stateUpdateHandler = { [weak self] s in
                 switch s {
@@ -110,9 +111,6 @@ final class Server {
         if activity == nil {
             activity = ProcessInfo.processInfo.beginActivity(options: [.idleSystemSleepDisabled, .idleDisplaySleepDisabled, .userInitiated, .latencyCritical], reason: "Streaming to a headset")
         }
-        if !InputInjector.allowed {
-            l.send(Outgoing.notice("The Mac can't be controlled yet. On the Mac, open System Settings > Privacy & Security > Accessibility and turn on QuestMac."))
-        }
         stream(to: l)
     }
 
@@ -142,6 +140,10 @@ final class Server {
                         guard self.active === l else { return }
                         self.input.displayID = self.monitor.displayID
                         l.send(Outgoing.streamStart(.init(stream: 0, width: self.monitor.streamWidth, height: self.monitor.streamHeight, fps: Monitor.fps, name: "Main", udpPort: s.port)))
+                        // After the start message, which clears earlier notices.
+                        if !InputInjector.allowed {
+                            l.send(Outgoing.notice("The Mac can't be controlled yet. On the Mac, open System Settings > Privacy & Security > Accessibility and turn on QuestMac."))
+                        }
                     }
                 } catch {
                     self.queue.async { self.captureEnded(l, error.localizedDescription, attempt) }
