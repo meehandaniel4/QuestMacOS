@@ -61,7 +61,7 @@ AES-GCM must never see the same key and counter twice. Version 1 started a new s
 | 51 monitor state | M→Q | JSON, see Monitors |
 | 52 view | Q→M | u8 count, then count × (u8 id, u8 level). Level 0 not visible, 1 far out of view, 2 in view, 3 looked at. |
 | 53 active | M→Q | u8 id of the monitor under the Mac cursor, 255 if none. Sent when it changes. |
-| 54 command | both | JSON `{"cmd":String, ...}`. **Planned** commands: `identify`, `findCursor`, `sendWindow` with `"to":id`, `retry`, `restoreDisplays`, `loginItem` with `"on":Bool`. From the Mac, `layout` with `"id"`. |
+| 54 command | both | JSON `{"cmd":String, ...}`. Built: `retry`, `restoreDisplays`. **Planned**: `identify`, `findCursor`, `sendWindow` with `"to":id`, `loginItem` with `"on":Bool`. From the Mac, `layout` with `"id"`. |
 | 60 settings | both | **planned**, JSON |
 | 61 layouts | both | **planned**, JSON |
 | 62 clipboard | both | **planned**, u8 kind (0 text, 1 PNG), u32 id, u32 total bytes, u32 offset, bytes (at most 262144) |
@@ -71,6 +71,7 @@ AES-GCM must never see the same key and counter twice. Version 1 started a new s
 | 67 dictation | Q→M | **planned**, u8 1 start, 0 stop |
 | 68 dictation state | M→Q | **planned**, JSON `{"on":Bool,"partial":String,"text":String}`; a non-empty `text` is a problem to show |
 | 69 action | M→Q | **planned**, JSON `{"action":String}` |
+| 70 log | Q→M | u8 1 if the text starts over, else 0, then UTF-8 log lines, at most 65536 bytes. The Mac keeps them so one saved file has both devices' logs. |
 
 The headset pings every second. Either side gives up after 4 silent seconds.
 

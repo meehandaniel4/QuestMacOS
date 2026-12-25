@@ -104,8 +104,8 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(try roundTrip(JSONDecoder().decode(MonitorsReport.self, from: Data(Outgoing.monitors(report).dropFirst()))), report)
         XCTAssertEqual(Outgoing.active(nil), Data([53, 255]))
         XCTAssertEqual(Outgoing.active(3), Data([53, 3]))
-        XCTAssertEqual(Outgoing.streamStart(StreamInfo(stream: 0, width: 8, height: 8, fps: 60, name: "Main", udpPort: 1)).first, 20)
-        XCTAssertNil(try json(Outgoing.streamStart(StreamInfo(stream: 0, width: 8, height: 8, fps: 60, name: "Main", udpPort: 1)))["udpPort"])
+        XCTAssertEqual(Outgoing.streamStart(StreamInfo(stream: 0, width: 8, height: 8, fps: 60, name: "Main")).first, 20)
+        XCTAssertNil(try json(Outgoing.streamStart(StreamInfo(stream: 0, width: 8, height: 8, fps: 60, name: "Main")))["udpPort"])
         XCTAssertEqual(try Incoming(Outgoing.bye(reason: "user", text: "Disconnected on the Mac.")), .bye("user"))
         XCTAssertEqual(try Incoming(Outgoing.json(type: 99, Data("{}".utf8))), .other(99, Data("{}".utf8)))
     }
