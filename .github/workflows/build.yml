@@ -10,18 +10,34 @@ permissions:
 jobs:
   mac:
     runs-on: macos-15
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v5
-      - run: swift --version && swift build -c release
-        working-directory: mac
+      - uses: actions/setup-java@v5
+        with: { distribution: temurin, java-version: 17 }
       - run: swift test
         working-directory: mac
-      # A cloud Mac is not the real target, but it shows whether the private API still works.
-      - name: Try the virtual display probe (informational)
+      - run: scripts/make-app.sh
+        working-directory: mac
+      - uses: actions/upload-artifact@v4
+        with:
+          name: QuestMac-mac
+          path: mac/build/QuestMac.zip
+      - name: Stream from the real app to the headset's network code
+        working-directory: mac
+        run: scripts/live-test.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: live-video
+          path: quest/core/build/live.h265
+          if-no-files-found: ignore
+      # A cloud Mac is not the real target, but it catches regressions.
+      - name: Hardware probe (informational)
         continue-on-error: true
         working-directory: mac
         run: |
+          swift build -c release --product qmprobe
           .build/release/qmprobe displays 6 || true
           .build/release/qmprobe resize || true
           .build/release/qmprobe capture 5
@@ -30,11 +46,11 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with: { distribution: temurin, java-version: 17 }
-      - run: ./gradlew --no-daemon testDebugUnitTest assembleDebug
+      - run: ./gradlew --no-daemon :core:test :app:testDebugUnitTest :app:assembleDebug :questmac:assembleDebug
         working-directory: quest
       - uses: actions/upload-artifact@v4
         with:
-          name: quest-probe
-          path: quest/app/build/outputs/apk/debug/app-debug.apk
+          name: quest-apks
+          path: quest/*/build/outputs/apk/debug/*.apk

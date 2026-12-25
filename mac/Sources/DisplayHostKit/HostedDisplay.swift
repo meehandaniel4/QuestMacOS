@@ -47,6 +47,7 @@ public final class HostedDisplay {
 
     deinit { close() }
 
+    public var isRunning: Bool { process.isRunning }
     public var pid: Int32 { process.processIdentifier }
 
     /// Switches to a new size in pixels and waits until macOS reports it. Returns the time taken.

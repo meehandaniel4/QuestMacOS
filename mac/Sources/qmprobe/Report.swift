@@ -28,16 +28,3 @@ final class Report {
         } catch { print("Could not save the report: \(error.localizedDescription)") }
     }
 }
-
-struct Samples {
-    private(set) var values: [Double] = []
-    mutating func add(_ v: Double) { values.append(v) }
-    func percentile(_ p: Double) -> Double {
-        guard !values.isEmpty else { return .nan }
-        let s = values.sorted()
-        return s[min(s.count - 1, Int(Double(s.count) * p))]
-    }
-    var summary: String {
-        values.isEmpty ? "no samples" : String(format: "p50 %.1f / p95 %.1f ms", percentile(0.5), percentile(0.95))
-    }
-}

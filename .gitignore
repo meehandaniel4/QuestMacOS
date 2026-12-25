@@ -11,3 +11,4 @@ local.properties
 xcuserdata/
 reports/
 .kotlin/
+build-live.log

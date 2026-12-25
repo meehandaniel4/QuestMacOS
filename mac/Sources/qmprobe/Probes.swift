@@ -3,6 +3,7 @@ import DisplayHostKit
 import CVirtualDisplay
 import Foundation
 import IOKit.pwr_mgt
+import MacStream
 import ScreenCaptureKit
 import VideoToolbox
 
@@ -93,7 +94,9 @@ func startCaptures(_ displays: [HostedDisplay], sizes: [Size], fps: Int) async t
     do {
         for (d, s) in zip(displays, sizes) {
             guard let sc = content.displays.first(where: { $0.displayID == d.id }) else { throw HostError(message: "ScreenCaptureKit can't see display \(d.id)") }
-            let c = try Capture(display: sc, width: Int(s.w), height: Int(s.h), fps: fps)
+            // 0.1 bit per pixel keeps text clean without swamping Wi-Fi.
+            let encoder = try Encoder(width: Int(s.w), height: Int(s.h), fps: fps, bitrate: Int(Double(Int(s.w) * Int(s.h) * fps) * 0.1))
+            let c = try Capture(display: sc, encoder: encoder, width: Int(s.w), height: Int(s.h), fps: fps)
             captures.append(c)
             try await c.start()
         }
