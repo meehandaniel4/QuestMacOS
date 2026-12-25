@@ -22,7 +22,7 @@ jobs:
         continue-on-error: true
         working-directory: mac
         run: |
-          .build/release/qmprobe displays 4 || true
+          .build/release/qmprobe displays 6 || true
           .build/release/qmprobe resize || true
           .build/release/qmprobe capture 5
   quest:

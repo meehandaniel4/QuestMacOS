@@ -48,12 +48,13 @@ func probeDisplays(max limit: Int) {
     for i in 0..<limit {
         do {
             let d = try openDisplay(i, Size(w: 1920, h: 1080))
-            guard waitUntil(3, { d.isActive }) else { d.close(); out.line("Display \(i + 1) was created but never became active"); break }
             open.append(d)
             out.line("Display \(i + 1) active (id \(d.id))")
         } catch { out.line("Stopped at display \(i + 1): \(error.localizedDescription)"); break }
     }
-    out.check(open.count >= 3, "\(open.count) virtual displays at once\(open.count == limit ? " (test limit, real maximum may be higher)" : "")")
+    let together = open.filter(\.isActive).count
+        out.check(together == open.count, "\(together) of \(open.count) active at the same time")
+        out.check(open.count >= 3, "\(open.count) virtual displays at once\(open.count == limit ? " (test limit, real maximum may be higher)" : "")")
     let removed = open.allSatisfy { $0.close() }
     out.check(removed, "All virtual displays removed cleanly")
 }
@@ -125,8 +126,8 @@ func probeCapture(seconds: Double) async {
                 let cap = c.take(), enc = c.encoder.take()
                 let rate = Double(enc.frames) / elapsed
                 worst = min(worst, rate)
-                out.line(String(format: "   %dx%d: %.1f fps, capture %@, encode %@, %.1f Mbps, dropped %d, errors %d%@%@",
-                                c.width, c.height, rate, cap.delay.summary, enc.latency.summary, Double(enc.bytes) * 8 / elapsed / 1e6,
+                out.line(String(format: "   %dx%d: %.1f fps, shown-to-encoded %@ (capture %@, encode %@), %.1f Mbps, dropped %d, errors %d%@%@",
+                                c.width, c.height, rate, enc.total.summary, cap.delay.summary, enc.latency.summary, Double(enc.bytes) * 8 / elapsed / 1e6,
                                 enc.dropped, enc.errors, c.encoder.lowLatency ? "" : ", standard encoder", cap.error.map { ", STOPPED: \($0)" } ?? ""))
                 await c.stop()
             }

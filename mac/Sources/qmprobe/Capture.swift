@@ -9,7 +9,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
     let width, height: Int
     private var stream: SCStream!
     private let lock = NSLock()
-    private var delay = Samples(), stopError: String?, total = 0
+    private var delay = Samples(), stopError: String?
     private let queue = DispatchQueue(label: "questmac.capture", qos: .userInteractive)
 
     init(display: SCDisplay, width: Int, height: Int, fps: Int) throws {
@@ -34,22 +34,21 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
         guard type == .screen, let image = sample.imageBuffer,
               let info = (CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]])?.first,
               let raw = info[.status] as? Int, SCFrameStatus(rawValue: raw) == .complete else { return }
-        // Time from the frame being shown on the Mac display to it reaching us.
-        if let shown = info[.displayTime] as? UInt64 {
-            let ms = CMTimeSubtract(CMClockGetTime(CMClockGetHostTimeClock()), CMClockMakeHostTimeFromSystemUnits(shown)).seconds * 1000
-            lock.lock(); delay.add(ms); total += 1; lock.unlock()
-        }
-        encoder.encode(image, pts: sample.presentationTimeStamp)
+        let now = CMClockGetTime(CMClockGetHostTimeClock()).seconds
+        // When macOS put the frame on the Mac's display. It can be slightly in the future.
+        let shown = (info[.displayTime] as? UInt64).map { CMClockMakeHostTimeFromSystemUnits($0).seconds } ?? now
+        lock.lock(); delay.add((now - shown) * 1000); lock.unlock()
+        encoder.submit(image, pts: sample.presentationTimeStamp, shown: shown)
     }
 
     func stream(_ stream: SCStream, didStopWithError error: Error) {
         lock.lock(); stopError = error.localizedDescription; lock.unlock()
     }
 
-    func take() -> (delay: Samples, total: Int, error: String?) {
+    func take() -> (delay: Samples, error: String?) {
         lock.lock(); defer { lock.unlock() }
         defer { delay = Samples() }
-        return (delay, total, stopError)
+        return (delay, stopError)
     }
 }
 

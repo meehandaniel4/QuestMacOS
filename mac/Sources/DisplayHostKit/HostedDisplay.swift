@@ -44,11 +44,15 @@ public final class HostedDisplay {
 
     public var pid: Int32 { process.processIdentifier }
 
-    /// Offers a new pixel size and waits until macOS reports it. Returns the time taken.
+    /// Switches to a new size in pixels and waits until macOS reports it. Returns the time taken.
+    /// Retina sizes must be even: half as many points, two pixels each.
     @discardableResult
     public func resize(width: UInt32, height: UInt32, refresh: Double = 60, hiDPI: Bool) throws -> TimeInterval {
         let start = Date()
-        try input.write(contentsOf: Data((HostCommand.apply(width: width, height: height, refresh: refresh, hiDPI: hiDPI).line + "\n").utf8))
+        // For Retina, macOS takes the size in points and adds the 2x variant itself.
+        let scale: UInt32 = hiDPI ? 2 : 1
+        guard width % scale == 0, height % scale == 0 else { throw HostError(message: "Retina sizes must be even, not \(width)x\(height)") }
+        try input.write(contentsOf: Data((HostCommand.apply(width: width / scale, height: height / scale, refresh: refresh, hiDPI: hiDPI).line + "\n").utf8))
         guard case .applied(true)? = replies.next(timeout: 10).flatMap(HostReply.init(line:)) else {
             throw HostError(message: "macOS rejected \(width)x\(height)")
         }
@@ -57,16 +61,17 @@ public final class HostedDisplay {
             guard let m else { return false }
             return m.pixelWidth == Int(width) && m.pixelHeight == Int(height) && m.isRetina == hiDPI
         }
-        var state = ModeState()
-        guard waitUntil(5, { state = self.modes(); return state.available.contains(where: matches) }) else {
-            throw HostError(message: "\(width)x\(height)\(hiDPI ? " Retina" : "") never appeared. \(diagnosis(state))")
-        }
-        if !matches(state.current) {
-            let status = ModeTool.set(id, width: width, height: height, retina: hiDPI, executable: executable)
-            guard status == 0 else { throw HostError(message: "Mode switch failed (\(status)). \(diagnosis(state))") }
-            guard waitUntil(5, { state = self.modes(); return matches(state.current) }) else {
-                throw HostError(message: "Mode switch did not take effect. \(diagnosis(state))")
+        // macOS may still be rearranging displays, so a refused switch is retried.
+        var state = ModeState(), status: Int32?
+        guard waitUntil(8, {
+            state = self.modes()
+            if matches(state.current) && state.isActive { return true }
+            if !matches(state.current), state.available.contains(where: matches) {
+                status = ModeTool.set(self.id, width: width, height: height, retina: hiDPI, executable: self.executable)
             }
+            return false
+        }) else {
+            throw HostError(message: "\(width)x\(height)\(hiDPI ? " Retina" : "") did not take effect (last switch \(status.map(String.init) ?? "not tried")). \(diagnosis(state))")
         }
         return Date().timeIntervalSince(start)
     }
@@ -75,12 +80,13 @@ public final class HostedDisplay {
     public func currentMode() -> ModeInfo? { modes().current }
 
     private func diagnosis(_ s: ModeState) -> String {
-        "[id \(id), helper running \(process.isRunning), active \(isActive), online \(CGDisplayIsOnline(id) != 0), "
+        "[id \(id), helper running \(process.isRunning), active \(s.isActive), mirrors \(s.mirrors), active seen by app \(activeDisplays().contains(id)), online \(CGDisplayIsOnline(id) != 0), "
             + "size \(CGDisplayPixelsWide(id))x\(CGDisplayPixelsHigh(id)), current \(s.current.map(String.init(describing:)) ?? "none"), "
             + "modes \(s.available)]"
     }
 
-    public var isActive: Bool { activeDisplays().contains(id) }
+    /// Asked from a fresh process, because this one's view can be out of date.
+    public var isActive: Bool { modes().isActive }
 
     /// Ends the child and waits for the desktop to drop the display.
     @discardableResult

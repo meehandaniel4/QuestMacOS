@@ -25,12 +25,16 @@ public struct ModeInfo: Equatable, CustomStringConvertible {
 
 public struct ModeState: Equatable {
     public var current: ModeInfo?
+    public var isActive = false
+    public var mirrors: UInt32 = 0
     public var available: [ModeInfo] = []
 
-    var text: String { (["current \(current?.line ?? "none")"] + available.map { "mode \($0.line)" }).joined(separator: "\n") }
+    var text: String { (["active \(isActive ? 1 : 0)", "mirrors \(mirrors)", "current \(current?.line ?? "none")"] + available.map { "mode \($0.line)" }).joined(separator: "\n") }
     init() {}
     init(text: String) {
         for l in text.split(separator: "\n") {
+            if l == "active 1" { isActive = true }
+            if l.hasPrefix("mirrors ") { mirrors = UInt32(l.dropFirst(8)) ?? 0 }
             if l.hasPrefix("current ") { current = ModeInfo(line: l.dropFirst(8)) }
             if l.hasPrefix("mode "), let m = ModeInfo(line: l.dropFirst(5)) { available.append(m) }
         }
@@ -56,6 +60,8 @@ public enum ModeTool {
             exit(CGCompleteDisplayConfiguration(config, .forSession) == .success ? 0 : 4)
         }
         var s = ModeState()
+        s.isActive = CGDisplayIsActive(id) != 0
+        s.mirrors = CGDisplayMirrorsDisplay(id)
         s.current = CGDisplayCopyDisplayMode(id).map(ModeInfo.init)
         s.available = modes.map(ModeInfo.init)
         print(s.text)

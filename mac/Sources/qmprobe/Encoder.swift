@@ -8,7 +8,9 @@ final class Encoder {
     private(set) var session: VTCompressionSession!
     let lowLatency: Bool
     private let lock = NSLock()
-    private var _encodeMs = Samples(), _frames = 0, _bytes = 0, _errors = 0, _inFlight = 0, _dropped = 0
+    private var _encodeMs = Samples(), _frames = 0, _bytes = 0, _errors = 0, _inFlight = 0, _dropped = 0, _totalMs = Samples()
+    private var pending: (image: CVImageBuffer, pts: CMTime, shown: Double)?
+    private let queue = DispatchQueue(label: "questmac.encode", qos: .userInteractive)
 
     static func make(width: Int32, height: Int32, lowLatency: Bool, out: inout VTCompressionSession?) -> OSStatus {
         var spec: [CFString: Any] = [kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: true]
@@ -41,37 +43,54 @@ final class Encoder {
         VTCompressionSessionPrepareToEncodeFrames(s)
     }
 
-    /// Drops the frame when two are already in the encoder, so latency can't build up.
-    func encode(_ image: CVImageBuffer, pts: CMTime) {
+    /// Never blocks and never queues: a newer frame replaces one still waiting, so
+    /// a slow encoder costs frame rate instead of building up delay.
+    /// `shown` is when the Mac displayed the frame, on the CACurrentMediaTime clock.
+    func submit(_ image: CVImageBuffer, pts: CMTime, shown: Double) {
         lock.lock()
-        if _inFlight >= 2 { _dropped += 1; lock.unlock(); return }
+        if pending != nil { _dropped += 1 }
+        pending = (image, pts, shown)
+        lock.unlock()
+        queue.async { self.encodePending() }
+    }
+
+    private func encodePending() {
+        lock.lock()
+        guard _inFlight < 2, let frame = pending else { lock.unlock(); return }
+        pending = nil
         _inFlight += 1
         lock.unlock()
         let start = CACurrentMediaTime()
-        let status = VTCompressionSessionEncodeFrame(session, imageBuffer: image, presentationTimeStamp: pts, duration: .invalid,
+        let status = VTCompressionSessionEncodeFrame(session, imageBuffer: frame.image, presentationTimeStamp: frame.pts, duration: .invalid,
                                                      frameProperties: nil, infoFlagsOut: nil) { [weak self] status, _, sample in
             guard let self else { return }
-            let ms = (CACurrentMediaTime() - start) * 1000
-            self.lock.lock(); defer { self.lock.unlock() }
+            let now = CACurrentMediaTime()
+            self.lock.lock()
             self._inFlight -= 1
-            guard status == noErr, let sample else { self._errors += 1; return }
-            self._frames += 1
-            self._bytes += CMSampleBufferGetTotalSampleSize(sample)
-            self._encodeMs.add(ms)
+            if status == noErr, let sample {
+                self._frames += 1
+                self._bytes += CMSampleBufferGetTotalSampleSize(sample)
+                self._encodeMs.add((now - start) * 1000)
+                self._totalMs.add((now - frame.shown) * 1000)
+            } else { self._errors += 1 }
+            self.lock.unlock()
+            self.queue.async { self.encodePending() }
         }
         if status != noErr { lock.lock(); _inFlight -= 1; _errors += 1; lock.unlock() }
     }
 
-    struct Stats { var latency: Samples; var frames, bytes, errors, dropped: Int }
+    struct Stats { var latency, total: Samples; var frames, bytes, errors, dropped: Int }
     /// Returns the counters and starts new ones.
     func take() -> Stats {
         lock.lock(); defer { lock.unlock() }
-        let s = Stats(latency: _encodeMs, frames: _frames, bytes: _bytes, errors: _errors, dropped: _dropped)
-        _encodeMs = Samples(); _frames = 0; _bytes = 0; _errors = 0; _dropped = 0
+        let s = Stats(latency: _encodeMs, total: _totalMs, frames: _frames, bytes: _bytes, errors: _errors, dropped: _dropped)
+        _encodeMs = Samples(); _totalMs = Samples(); _frames = 0; _bytes = 0; _errors = 0; _dropped = 0
         return s
     }
 
     func stop() {
+        lock.lock(); pending = nil; lock.unlock()
+        queue.sync {}
         VTCompressionSessionCompleteFrames(session, untilPresentationTimeStamp: .invalid)
         VTCompressionSessionInvalidate(session)
     }
