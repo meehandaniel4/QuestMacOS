@@ -90,6 +90,7 @@ class LiveMacTest {
 
         // The headset's log must arrive too.
         first.client.send(Msg.log(true, "live test log line\n".toByteArray()))
+        Thread.sleep(500) // a dropout throws away whatever wasn't sent yet
 
         // Drop the connection without a goodbye, then come back.
         first.client.close(bye = null)

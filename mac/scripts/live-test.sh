@@ -12,7 +12,7 @@ sleep 2
 (cd ../quest && QUESTMAC_LIVE=1 ./gradlew --no-daemon --console=plain :core:test --tests '*LiveMacTest*')
 result=$?
 # The headset's log must have reached the Mac, next to the Mac's own.
-grep -q "live test log line" ~/Library/Logs/QuestMac/headset.log && [ -s ~/Library/Logs/QuestMac/mac.log ] || { echo "error: the log files are incomplete"; result=1; }
+grep -q "live test log line" ~/Library/Logs/QuestMac/headset.log && [ -s ~/Library/Logs/QuestMac/mac.log ] || { echo "error: the log files are incomplete"; ls -la ~/Library/Logs/QuestMac; tail -5 ~/Library/Logs/QuestMac/headset.log; result=1; }
 echo "--- Mac app log"
 awk '/^pointer/ { if (n++ % 60) next } { print }' build-live.log | head -120
 exit $result
