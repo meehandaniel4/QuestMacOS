@@ -22,6 +22,7 @@ jobs:
           name: QuestMac-mac
           path: mac/build/QuestMac.zip
   mac-live:
+    if: ${{ !startsWith(github.ref, 'refs/tags/') }}
     runs-on: macos-15
     timeout-minutes: 25
     steps:
@@ -38,6 +39,7 @@ jobs:
           path: quest/core/build/live.h265
           if-no-files-found: ignore
   mac-probe:
+    if: ${{ !startsWith(github.ref, 'refs/tags/') }}
     runs-on: macos-15
     timeout-minutes: 25
     steps:
@@ -68,3 +70,27 @@ jobs:
         with:
           name: quest-apks
           path: quest/*/build/outputs/apk/debug/*.apk
+  # Pushing a tag like v0.2.0 publishes both apps.
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [mac, quest]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: files }
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mv files/QuestMac-mac/QuestMac.zip QuestMac-mac.zip
+          mv "$(find files/quest-apks -name questmac-debug.apk)" QuestMac-quest.apk
+          cat > notes.md <<'N'
+          Early test build. One Mac monitor in Quest 3 passthrough, with pairing and hand, controller, keyboard and mouse input. It has not been tested on a headset yet.
+
+          - **QuestMac-mac.zip**: unzip, move QuestMac to Applications and open it. macOS blocks it the first time: go to System Settings > Privacy & Security and choose Open Anyway.
+          - **QuestMac-quest.apk**: sideload it on the Quest. If it says the signatures don't match, uninstall the old QuestMac first and pair again.
+
+          Setup, permissions and known limits are in the README.
+          N
+          gh release create "$GITHUB_REF_NAME" QuestMac-mac.zip QuestMac-quest.apk --repo "$GITHUB_REPOSITORY" --prerelease --title "QuestMac $GITHUB_REF_NAME" --notes-file notes.md
