@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.22)
+project(questmac CXX)
+find_package(OpenXR REQUIRED CONFIG)
+add_library(questmac SHARED xr_app.cpp)
+target_compile_features(questmac PRIVATE cxx_std_17)
+target_compile_options(questmac PRIVATE -Wall -Wextra -Werror -Wno-missing-field-initializers)
+target_link_options(questmac PRIVATE -Wl,-z,max-page-size=16384)
+target_link_libraries(questmac PRIVATE OpenXR::openxr_loader EGL GLESv3 android log)
