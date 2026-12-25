@@ -53,7 +53,7 @@ If installing says the signatures don't match, uninstall first with `adb uninsta
 
 1. Open QuestMac on the Mac, then **QuestMac** from Unknown Sources in the headset. Both must be on the same Wi-Fi, ideally 5 or 6 GHz, with the Mac on Ethernet or close to the router.
 2. Pick your Mac. Both screens show a 6-digit code. If they match, confirm on **both**.
-3. Three monitors appear around you. On the Mac they are normal displays named Center, Left and Right: drag windows onto them. The built-in screen goes blank for you and copies Center.
+3. Three monitors appear around you. On the Mac they are normal displays named Center, Left and Right: drag windows onto them. The built-in screen just mirrors Center.
 
 | To | Hands | Controller |
 |---|---|---|
