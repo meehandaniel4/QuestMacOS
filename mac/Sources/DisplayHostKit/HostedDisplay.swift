@@ -10,6 +10,9 @@ public struct HostError: LocalizedError {
 
 /// One virtual display living in its own child process. `close()` always works,
 /// even after mode changes, because ending the process ends the display.
+///
+/// Calls block. In an app with a user interface, never make them on the main thread:
+/// macOS seems to need it to finish adding a display.
 public final class HostedDisplay {
     public let id: CGDirectDisplayID
     public let name: String
@@ -17,6 +20,8 @@ public final class HostedDisplay {
     private let executable: URL
     private let input: FileHandle
     private let replies: LineReader
+    /// How often the last resize had to repeat its request before macOS activated the display.
+    public private(set) var repeats = 0
 
     public init(name: String, serial: UInt32, maxWidth: UInt32, maxHeight: UInt32,
                 executable: URL = Bundle.main.executableURL!) throws {
@@ -52,18 +57,18 @@ public final class HostedDisplay {
         // For Retina, macOS takes the size in points and adds the 2x variant itself.
         let scale: UInt32 = hiDPI ? 2 : 1
         guard width % scale == 0, height % scale == 0 else { throw HostError(message: "Retina sizes must be even, not \(width)x\(height)") }
-        try input.write(contentsOf: Data((HostCommand.apply(width: width / scale, height: height / scale, refresh: refresh, hiDPI: hiDPI).line + "\n").utf8))
-        guard case .applied(true)? = replies.next(timeout: 10).flatMap(HostReply.init(line:)) else {
-            throw HostError(message: "macOS rejected \(width)x\(height)")
-        }
+        let request = HostCommand.apply(width: width / scale, height: height / scale, refresh: refresh, hiDPI: hiDPI)
+        try send(request)
         // The desktop reconfigures after applySettings returns.
         func matches(_ m: ModeInfo?) -> Bool {
             guard let m else { return false }
             return m.pixelWidth == Int(width) && m.pixelHeight == Int(height) && m.isRetina == hiDPI
         }
         // macOS may still be rearranging displays, so a refused switch is retried.
-        var state = ModeState(), status: Int32?
-        guard waitUntil(8, {
+        var state = ModeState(), status: Int32?, sent = Date()
+        repeats = 0
+        guard try waitUntil(10, poll: 0.05, {
+            if Date().timeIntervalSince(sent) > 3 { try self.send(request); sent = Date(); self.repeats += 1 }
             state = self.modes()
             if matches(state.current) && state.isActive { return true }
             if !matches(state.current), state.available.contains(where: matches) {
@@ -74,6 +79,13 @@ public final class HostedDisplay {
             throw HostError(message: "\(width)x\(height)\(hiDPI ? " Retina" : "") did not take effect (last switch \(status.map(String.init) ?? "not tried")). \(diagnosis(state))")
         }
         return Date().timeIntervalSince(start)
+    }
+
+    private func send(_ command: HostCommand) throws {
+        try input.write(contentsOf: Data((command.line + "\n").utf8))
+        guard case .applied(true)? = replies.next(timeout: 10).flatMap(HostReply.init(line:)) else {
+            throw HostError(message: "macOS rejected the request \"\(command.line)\"")
+        }
     }
 
     public func modes() -> ModeState { ModeTool.read(id, executable: executable) }
@@ -112,11 +124,11 @@ public func activeDisplays() -> [CGDirectDisplayID] {
 }
 
 @discardableResult
-public func waitUntil(_ timeout: TimeInterval, _ condition: () -> Bool) -> Bool {
+public func waitUntil(_ timeout: TimeInterval, poll: TimeInterval = 0.02, _ condition: () throws -> Bool) rethrows -> Bool {
     let end = Date().addingTimeInterval(timeout)
-    while !condition() {
+    while try !condition() {
         if Date() > end { return false }
-        usleep(10_000)
+        Thread.sleep(forTimeInterval: poll)
     }
     return true
 }

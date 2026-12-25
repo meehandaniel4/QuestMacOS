@@ -26,8 +26,8 @@ let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
 Task { @MainActor in
     probeInfo()
-    if command == "displays" || command == "all" { probeDisplays(max: min(16, Int(number ?? 6))) }
-    if command == "resize" || command == "all" { probeResize() }
+    if command == "displays" || command == "all" { try? await offMain { probeDisplays(max: min(16, Int(number ?? 6))) } }
+    if command == "resize" || command == "all" { try? await offMain { probeResize() } }
     if command == "capture" || command == "all" { await probeCapture(seconds: number ?? 8) }
     if command == "lid" { await probeLid(seconds: number ?? 60) }
     out.line("\n\(out.failures == 0 ? "All checks passed" : "\(out.failures) check(s) failed")")

@@ -12,6 +12,13 @@ struct Size { var w: UInt32, h: UInt32 }
 /// Default arc: 16:9 in the middle, two ultrawides at the sides.
 let arc = [Size(w: 2560, h: 1440), Size(w: 3440, h: 1440), Size(w: 3440, h: 1440)]
 
+/// Runs blocking display work away from the main thread.
+func offMain<T>(_ work: @escaping () throws -> T) async throws -> T {
+    try await withCheckedThrowingContinuation { c in
+        DispatchQueue.global(qos: .userInitiated).async { c.resume(with: Result(catching: work)) }
+    }
+}
+
 func openDisplay(_ i: Int, _ s: Size, hiDPI: Bool = false) throws -> HostedDisplay {
     let d = try HostedDisplay(name: "Quest Monitor \(i + 1)", serial: UInt32(100 + i), maxWidth: max(s.w, 5120), maxHeight: max(s.h, 2880))
     do { try d.resize(width: s.w, height: s.h, hiDPI: hiDPI) } catch { d.close(); throw error }
@@ -69,7 +76,7 @@ func probeResize() {
                         (Size(w: 1234, h: 778), false), (Size(w: 2560, h: 1440), true), (Size(w: 3840, h: 2160), true)] {
             do {
                 let t = try d.resize(width: s.w, height: s.h, hiDPI: hi)
-                out.check(d.isActive && d.id == id, String(format: "%dx%d%@ in %.0f ms, now %@", s.w, s.h, hi ? " Retina" : "", t * 1000,
+                out.check(d.isActive && d.id == id, String(format: "%dx%d%@ in %.0f ms, %d repeats, now %@", s.w, s.h, hi ? " Retina" : "", t * 1000, d.repeats,
                                                           d.currentMode().map(String.init(describing:)) ?? "unknown"))
             } catch { out.check(false, "\(s.w)x\(s.h)\(hi ? " Retina" : ""): \(error.localizedDescription)") }
         }
@@ -111,7 +118,7 @@ func probeCapture(seconds: Double) async {
     for (count, fps) in [(1, 60), (2, 60), (3, 60), (3, 30)] {
         var displays: [HostedDisplay] = [], windows: [ScrollWindow] = []
         do {
-            for i in 0..<count { displays.append(try openDisplay(i, arc[i])) }
+            for i in 0..<count { displays.append(try await offMain { try openDisplay(i, arc[i]) }) }
             try await Task.sleep(for: .seconds(1))
             windows = displays.map { ScrollWindow.open(on: $0.id) }
             let captures = try await startCaptures(displays, sizes: arc, fps: fps)
@@ -134,7 +141,8 @@ func probeCapture(seconds: Double) async {
             out.check(worst >= Double(fps) * 0.9, String(format: "Slowest display reached %.1f of %d fps (thermal %@)", worst, fps, SystemInfo.thermal))
         } catch { out.check(false, "\(count) display(s) at \(fps) fps: \(error.localizedDescription)") }
         windows.forEach { $0.close() }
-        displays.forEach { $0.close() }
+        let finished = displays
+        _ = try? await offMain { finished.forEach { $0.close() } }
         try? await Task.sleep(for: .seconds(1))
     }
 }
@@ -148,7 +156,7 @@ func probeLid(seconds: Double) async {
     let assertions = SystemInfo.holdAwake()
     defer { assertions.forEach { IOPMAssertionRelease($0) } }
     do {
-        let d = try openDisplay(0, arc[0])
+        let d = try await offMain { try openDisplay(0, arc[0]) }
         try await Task.sleep(for: .seconds(1))
         let w = ScrollWindow.open(on: d.id)
         let captures = try await startCaptures([d], sizes: [arc[0]], fps: 60)
@@ -163,7 +171,7 @@ func probeLid(seconds: Double) async {
             if isClosed || wasClosed { longestGap = max(longestGap, gap) }
             if isClosed {
                 closed += gap; frames += n
-                if !d.isActive { lostDisplay = true }
+                if try await !offMain({ d.isActive }) { lostDisplay = true }
             }
             if isClosed != wasClosed { out.line(String(format: "%5.1fs lid %@, displays %@", now.timeIntervalSince(start), isClosed ? "closed" : "open", "\(activeDisplays())")) }
             if wasClosed && !isClosed { break }
@@ -171,7 +179,8 @@ func probeLid(seconds: Double) async {
         }
         let cap = captures[0].take()
         for c in captures { await c.stop() }
-        w.close(); d.close()
+        w.close()
+        _ = try await offMain { d.close() }
         guard closed > 5 else { out.check(false, "The lid was closed for only \(Int(closed)) s, so there is no result. Run it again."); return }
         out.check(longestGap < 3, String(format: "Mac stayed awake (longest pause %.1f s)", longestGap))
         out.check(!lostDisplay, "Virtual display stayed active")
