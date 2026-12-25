@@ -108,8 +108,9 @@ class Monitors(private val xr: () -> XrHost, private val file: LayoutFile, priva
         looks.clear()
         shown.clear()
         save()
-        val base = room.base ?: return
+        // The Mac can start before the headset knows the room.
         model.poll(now)?.let { client()?.send(it) }
+        val base = room.base ?: return
 
         val primary = model.primary ?: model.layout.monitors.firstOrNull()?.id
         for (m in model.layout.monitors) if (!m.hidden) look(base, m, m.id == primary, live)
