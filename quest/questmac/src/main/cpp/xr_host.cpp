@@ -498,7 +498,8 @@ public:
         }
         layers_[id] = l;
         Call("onSurface", "(ILandroid/view/Surface;)V", static_cast<jint>(id), surface);
-        env_->DeleteLocalRef(surface);  // a null reference is fine here
+        // Quest's runtime hands out a global reference that it keeps for itself; only a local one is ours to free.
+        if (env_->GetObjectRefType(surface) == JNILocalRefType) env_->DeleteLocalRef(surface);
     }
 
     void Upload(int id, int32_t w, int32_t h, const std::vector<uint8_t>& rgba) {
