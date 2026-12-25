@@ -147,7 +147,12 @@ struct SetupView: View {
 
 struct PairingView: View {
     let pairing: Server.Pairing
-    @State private var answered = false
+    // Not @State: with recent SDKs that needs full Xcode, not just the Command Line Tools.
+    private final class Model: ObservableObject { @Published var answered = false }
+    @ObservedObject private var model = Model()
+    private var answered: Bool { model.answered }
+
+    init(pairing: Server.Pairing) { self.pairing = pairing }
 
     var body: some View {
         VStack(spacing: 14) {
@@ -157,7 +162,7 @@ struct PairingView: View {
                 .multilineTextAlignment(.center).foregroundStyle(.secondary)
             HStack {
                 Button(answered ? "Cancel" : "Don’t Pair") { pairing.answer(false) }.keyboardShortcut(.cancelAction)
-                if !answered { Button("Codes Match") { answered = true; pairing.answer(true) }.buttonStyle(.borderedProminent) }
+                if !answered { Button("Codes Match") { model.answered = true; pairing.answer(true) }.buttonStyle(.borderedProminent) }
             }
         }
         .padding(24).frame(width: 360)

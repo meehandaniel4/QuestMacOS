@@ -74,7 +74,7 @@ adb shell am start -S -n dev.questmac/.MainActivity --es host 192.168.1.20
 
 ## Tests
 
-`cd mac && swift test` and `cd quest && ./gradlew :core:test` need no hardware. `mac/scripts/live-test.sh` runs the headset's network code against the real Mac app on one Mac. It needs screen recording permission for the terminal.
+`cd mac && swift test` (needs full Xcode) and `cd quest && ./gradlew :core:test` need no hardware. `mac/scripts/live-test.sh` runs the headset's network code against the real Mac app on one Mac. It needs screen recording permission for the terminal.
 
 ### Mac hardware test
 
