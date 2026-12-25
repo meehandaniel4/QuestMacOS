@@ -2,6 +2,9 @@ name: build
 on:
   push:
   workflow_dispatch:
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
@@ -9,7 +12,7 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - run: swift --version && swift build -c release
         working-directory: mac
       - run: swift test
@@ -19,13 +22,14 @@ jobs:
         continue-on-error: true
         working-directory: mac
         run: |
-          .build/release/qmprobe displays 4
-          .build/release/qmprobe resize
+          .build/release/qmprobe displays 4 || true
+          .build/release/qmprobe resize || true
+          .build/release/qmprobe capture 5
   quest:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: 17 }
       - run: ./gradlew --no-daemon testDebugUnitTest assembleDebug
