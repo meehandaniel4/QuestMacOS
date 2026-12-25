@@ -9,8 +9,12 @@ import ScreenCaptureKit
 /// Calls must not overlap; Server runs them one after another.
 final class Monitor: @unchecked Sendable {
     static let fps = 60
-    private var display: HostedDisplay?
-    private var capture: Capture?
+    private let lock = NSLock()
+    private var _display: HostedDisplay?
+    private var _capture: Capture?
+    // Other threads ask for keyframes and stats while these change.
+    private var display: HostedDisplay? { get { lock.withLock { _display } } set { lock.withLock { _display = newValue } } }
+    private var capture: Capture? { get { lock.withLock { _capture } } set { lock.withLock { _capture = newValue } } }
     private(set) var streamWidth = 0, streamHeight = 0
     var displayID: CGDirectDisplayID { display?.id ?? 0 }
 

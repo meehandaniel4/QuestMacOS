@@ -52,7 +52,7 @@ The counter gives the nonce and is never reused, even for a resent packet. Plain
 
 | First byte | Direction | Rest |
 |---|---|---|
-| 1 video | M→Q | u8 stream, u32 frame, u16 index, u16 count, u8 flags (1 = keyframe), u64 time shown on the Mac in µs, data |
+| 1 video | M→Q | u8 stream, u32 frame, u16 index, u16 count, u8 flags (1 = keyframe, 2 = repeat of a still image, not a delay measurement), u64 time shown on the Mac in µs, data |
 | 2 latest | M→Q | u8 stream, u32 newest frame number |
 | 3 hello | Q→M | empty; tells the Mac where to send |
 | 4 resend | Q→M | u8 stream, u32 frame, then u16 indexes; none means the whole frame |

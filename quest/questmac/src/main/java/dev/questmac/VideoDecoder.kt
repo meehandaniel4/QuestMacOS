@@ -87,7 +87,7 @@ class VideoDecoder(
                 buffer.clear()
                 buffer.put(f.data)
                 pts += 1000 // unique and increasing is all the decoder needs
-                shownAt[pts] = f.shownUs
+                if (!f.repeat) shownAt[pts] = f.shownUs
                 if (shownAt.size > 120) shownAt.clear()
                 c.queueInputBuffer(index, 0, f.data.size, pts, if (f.key) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
             } catch (e: IllegalStateException) { failed(e); return }

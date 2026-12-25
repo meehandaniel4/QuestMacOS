@@ -24,7 +24,7 @@ class LiveMacTest {
         override fun onConnected(mac: Identity) { connected = true; println("connected to ${mac.id.take(8)}") }
         override fun onStream(info: StreamInfo) { stream = info; println(info) }
         override fun onStreamStop(stream: Int) {}
-        override fun onFrame(stream: Int, frame: Frame) { frames += frame; delays += (client.macTimeUs() - frame.shownUs) / 1000.0 }
+        override fun onFrame(stream: Int, frame: Frame) { frames += frame; if (!frame.repeat) delays += (client.macTimeUs() - frame.shownUs) / 1000.0 }
         override fun onNotice(text: String) { notices += text; println("notice: $text") }
         override fun onClosed(reason: String) { closed = reason; println("closed: $reason") }
     }

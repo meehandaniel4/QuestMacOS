@@ -2,7 +2,7 @@ package dev.questmac.core
 
 import java.nio.ByteBuffer
 
-class Frame(val id: Int, val data: ByteArray, val key: Boolean, val shownUs: Long)
+class Frame(val id: Int, val data: ByteArray, val key: Boolean, val shownUs: Long, val repeat: Boolean = false)
 
 /**
  * Rebuilds video frames from packets, in order. Lost packets are asked for again. If one
@@ -11,7 +11,7 @@ class Frame(val id: Int, val data: ByteArray, val key: Boolean, val shownUs: Lon
  * Not thread safe. Times are in milliseconds from any steady clock.
  */
 class FrameAssembler(private val stream: Int, private val giveUpMs: Long = 80, private val send: (ByteArray) -> Unit, private val emit: (Frame) -> Unit) {
-    private class Partial(val count: Int, val key: Boolean, val shownUs: Long, val since: Long) {
+    private class Partial(val count: Int, val key: Boolean, val repeat: Boolean, val shownUs: Long, val since: Long) {
         val parts = arrayOfNulls<ByteArray>(count)
         var got = 0
         var highest = -1
@@ -39,11 +39,12 @@ class FrameAssembler(private val stream: Int, private val giveUpMs: Long = 80, p
                 if (p.size <= Udp.VIDEO_HEADER || id < next || id > newest + 600) return
                 val index = b.short.toInt() and 0xFFFF
                 val count = b.short.toInt() and 0xFFFF
-                val key = b.get().toInt() and 1 != 0
+                val flags = b.get().toInt()
+                val key = flags and 1 != 0
                 val shown = b.long
                 if (count == 0 || index >= count) return
                 if (id > newest) { newest = id; newestAt = now }
-                val f = frames.getOrPut(id) { Partial(count, key, shown, now) }
+                val f = frames.getOrPut(id) { Partial(count, key, flags and 2 != 0, shown, now) }
                 if (f.count != count || f.parts[index] != null) return
                 f.parts[index] = p.copyOfRange(Udp.VIDEO_HEADER, p.size)
                 f.got++
@@ -69,7 +70,7 @@ class FrameAssembler(private val stream: Int, private val giveUpMs: Long = 80, p
             val out = ByteArray(f.parts.sumOf { it!!.size })
             var at = 0
             f.parts.forEach { it!!.copyInto(out, at); at += it.size }
-            emit(Frame(next, out, f.key, f.shownUs))
+            emit(Frame(next, out, f.key, f.shownUs, f.repeat))
             next++
         }
         // The give-up timer restarts whenever a frame gets through.

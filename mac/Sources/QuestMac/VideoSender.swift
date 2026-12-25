@@ -56,7 +56,7 @@ final class VideoSender: @unchecked Sendable {
     func send(_ f: EncodedFrame) {
         queue.async { [self] in
             guard !stopped else { return }
-            burst(packetizer.split(f.data, key: f.isKey, shownUs: UInt64(max(0, f.shown) * 1_000_000)))
+            burst(packetizer.split(f.data, key: f.isKey, isRepeat: f.isRepeat, shownUs: UInt64(max(0, f.shown) * 1_000_000)))
         }
     }
 

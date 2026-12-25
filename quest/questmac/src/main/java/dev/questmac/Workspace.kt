@@ -272,7 +272,7 @@ class Workspace(private val store: MacStore, private val firstHost: String?, pri
         val p95 = delays.getOrNull((delays.size * 0.95).toInt())
         fun ms(v: Double?) = v?.let { String.format(Locale.US, "%.0f", it) } ?: "–"
         // Drawing the panel every second is only worth it while it's open.
-        if (optionsOpen) statsLine = String.format(Locale.US, "%.0f new frames a second\nDelay from Mac screen to headset decoder: %s ms, worst %s ms\nWi-Fi round trip: %.1f ms, frames lost: %d", fps, ms(p50), ms(p95), c.roundTripMs, c.lostFrames)
+        if (optionsOpen) statsLine = String.format(Locale.US, "%.0f new frames a second\nDelay from Mac screen to headset decoder: %s ms typical, %s ms slowest 5%%\nWi-Fi round trip: %.1f ms, frames lost: %d", fps, ms(p50), ms(p95), c.roundTripMs, c.lostFrames)
         val json = String.format(Locale.US, "{\"fps\":%.1f,\"delayP50\":%s,\"delayP95\":%s,\"rtt\":%.2f,\"lost\":%d,\"resends\":%d}", fps, ms(p50).replace("–", "null"), ms(p95).replace("–", "null"), c.roundTripMs, c.lostFrames, c.resends)
         c.send(Msg.stats(json))
         Log.i("QuestMac", "stats $json")

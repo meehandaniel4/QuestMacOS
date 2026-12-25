@@ -107,7 +107,7 @@ public struct Packetizer {
 
     public init(stream: Int) { self.stream = stream }
 
-    public mutating func split(_ data: Data, key: Bool, shownUs: UInt64) -> [Data] {
+    public mutating func split(_ data: Data, key: Bool, isRepeat: Bool = false, shownUs: UInt64) -> [Data] {
         frame += 1
         let count = max(1, (data.count + Self.payload - 1) / Self.payload)
         guard count <= Int(UInt16.max) else { frame -= 1; return [] }
@@ -116,7 +116,7 @@ public struct Packetizer {
             var p = Data(capacity: 19 + Self.payload)
             p.append(contentsOf: [1, UInt8(stream)])
             p.appendBE(frame); p.appendBE(UInt16(i)); p.appendBE(UInt16(count))
-            p.append(key ? 1 : 0); p.appendBE(shownUs)
+            p.append((key ? 1 : 0) | (isRepeat ? 2 : 0)); p.appendBE(shownUs)
             p.append(data[(base + i * Self.payload)..<min(data.endIndex, base + (i + 1) * Self.payload)])
             return p
         }

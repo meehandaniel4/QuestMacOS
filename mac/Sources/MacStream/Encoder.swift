@@ -9,6 +9,8 @@ public struct EncodedFrame {
     public let isKey: Bool
     /// When the Mac displayed it, in seconds on the CACurrentMediaTime clock.
     public let shown: Double
+    /// Sent again to sharpen a still image or restart decoding. Not a measure of delay.
+    public let isRepeat: Bool
 }
 
 /// Hardware HEVC encoder tuned for latency.
@@ -18,7 +20,7 @@ public final class Encoder {
     private let lock = NSLock()
     private let queue = DispatchQueue(label: "questmac.encode", qos: .userInteractive)
     private let onFrame: ((EncodedFrame) -> Void)?
-    private var pending: (image: CVImageBuffer, shown: Double)?
+    private var pending: (image: CVImageBuffer, shown: Double, isRepeat: Bool)?
     private var last: CVImageBuffer?
     private var wantKey = true
     private var refinements = 0
@@ -71,7 +73,7 @@ public final class Encoder {
     public func submit(_ image: CVImageBuffer, shown: Double) {
         lock.lock()
         if pending != nil { dropped += 1 }
-        pending = (image, shown)
+        pending = (image, shown, false)
         last = image
         lastSubmit = CACurrentMediaTime()
         refinements = 0
@@ -86,7 +88,7 @@ public final class Encoder {
 
     /// Call with the lock held.
     private func repeatLast() {
-        if pending == nil, let last { pending = (last, CACurrentMediaTime()) }
+        if pending == nil, let last { pending = (last, CACurrentMediaTime(), true) }
     }
 
     /// macOS sends nothing while the screen is still, and the last moving frame is often
@@ -122,7 +124,7 @@ public final class Encoder {
             let now = CACurrentMediaTime()
             let good = status == noErr ? sample : nil
             if let good, let onFrame = self.onFrame {
-                if let f = Self.annexB(good, shown: frame.shown) { onFrame(f) } else { self.lock.lock(); self.wantKey = true; self.lock.unlock() }
+                if let f = Self.annexB(good, shown: frame.shown, isRepeat: frame.isRepeat) { onFrame(f) } else { self.lock.lock(); self.wantKey = true; self.lock.unlock() }
             }
             self.lock.lock()
             self.inFlight -= 1
@@ -130,7 +132,7 @@ public final class Encoder {
                 self.frames += 1
                 self.bytes += CMSampleBufferGetTotalSampleSize(good)
                 self.encodeMs.add((now - start) * 1000)
-                self.totalMs.add((now - frame.shown) * 1000)
+                if !frame.isRepeat { self.totalMs.add((now - frame.shown) * 1000) }
             } else { self.errors += 1; if key { self.wantKey = true } }
             self.lock.unlock()
             self.queue.async { self.encodePending() }
@@ -139,7 +141,7 @@ public final class Encoder {
     }
 
     /// VideoToolbox gives length-prefixed units; the headset's decoder wants start codes.
-    static func annexB(_ sample: CMSampleBuffer, shown: Double) -> EncodedFrame? {
+    static func annexB(_ sample: CMSampleBuffer, shown: Double, isRepeat: Bool) -> EncodedFrame? {
         guard let block = CMSampleBufferGetDataBuffer(sample) else { return nil }
         let start: [UInt8] = [0, 0, 0, 1]
         let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false) as? [[CFString: Any]]
@@ -167,7 +169,7 @@ public final class Encoder {
             out.append(contentsOf: start); out.append(raw[(i + 4)..<(i + 4 + n)])
             i += 4 + n
         }
-        return EncodedFrame(data: out, isKey: isKey, shown: shown)
+        return EncodedFrame(data: out, isKey: isKey, shown: shown, isRepeat: isRepeat)
     }
 
     public struct Stats { public var latency, total: Samples; public var frames, bytes, errors, dropped: Int }
