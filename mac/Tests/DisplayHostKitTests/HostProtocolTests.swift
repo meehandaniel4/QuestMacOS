@@ -17,4 +17,14 @@ final class HostProtocolTests: XCTestCase {
         }
         XCTAssertNil(HostReply(line: "ready x"))
     }
+
+    func testModeStateRoundTrips() {
+        let retina = ModeInfo(width: 1280, height: 720, pixelWidth: 2560, pixelHeight: 1440, refresh: 60)
+        var s = ModeState()
+        XCTAssertEqual(ModeState(text: s.text), s)
+        s.current = retina
+        s.available = [retina, ModeInfo(width: 2560, height: 1440, pixelWidth: 2560, pixelHeight: 1440, refresh: 60)]
+        XCTAssertEqual(ModeState(text: s.text), s)
+        XCTAssertTrue(retina.isRetina)
+    }
 }

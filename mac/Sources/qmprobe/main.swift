@@ -3,6 +3,7 @@ import DisplayHostKit
 
 let args = Array(CommandLine.arguments.dropFirst())
 if args.first == HostChild.argument { HostChild.run(Array(args.dropFirst())) }
+if args.first == ModeTool.argument { ModeTool.run(Array(args.dropFirst())) }
 
 let usage = """
 qmprobe: Phase 0 hardware tests

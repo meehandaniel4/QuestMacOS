@@ -8,19 +8,13 @@ public struct HostError: LocalizedError {
     public var errorDescription: String? { message }
 }
 
-public struct ModeInfo: Equatable, CustomStringConvertible {
-    public let width, height, pixelWidth, pixelHeight: Int
-    public let refresh: Double
-    public var isRetina: Bool { pixelWidth > width }
-    public var description: String { "\(width)x\(height) pt / \(pixelWidth)x\(pixelHeight) px @\(Int(refresh))" }
-}
-
 /// One virtual display living in its own child process. `close()` always works,
 /// even after mode changes, because ending the process ends the display.
 public final class HostedDisplay {
     public let id: CGDirectDisplayID
     public let name: String
     private let process: Process
+    private let executable: URL
     private let input: FileHandle
     private let replies: LineReader
 
@@ -41,6 +35,7 @@ public final class HostedDisplay {
         }
         self.name = name
         process = p
+        self.executable = executable
         input = inPipe.fileHandleForWriting
         replies = reader
     }
@@ -58,27 +53,31 @@ public final class HostedDisplay {
             throw HostError(message: "macOS rejected \(width)x\(height)")
         }
         // The desktop reconfigures after applySettings returns.
-        guard waitUntil(5, { self.modes().contains { $0.pixelWidth == Int(width) && $0.pixelHeight == Int(height) } }) else {
-            throw HostError(message: "\(width)x\(height) never appeared in the mode list: \(modes())")
+        func matches(_ m: ModeInfo?) -> Bool {
+            guard let m else { return false }
+            return m.pixelWidth == Int(width) && m.pixelHeight == Int(height) && m.isRetina == hiDPI
         }
-        let wanted = CGDisplayCopyAllDisplayModes(id, Self.allModes).flatMap { $0 as? [CGDisplayMode] }?
-            .filter { $0.pixelWidth == Int(width) && $0.pixelHeight == Int(height) }
-            .first { ($0.pixelWidth > $0.width) == hiDPI }
-        guard let wanted else { throw HostError(message: "No \(hiDPI ? "Retina" : "1x") variant of \(width)x\(height): \(modes())") }
-        if currentMode() != Self.info(wanted) {
-            let err = CGDisplaySetDisplayMode(id, wanted, nil)
-            guard err == .success else { throw HostError(message: "Mode switch failed (\(err.rawValue))") }
+        var state = ModeState()
+        guard waitUntil(5, { state = self.modes(); return state.available.contains(where: matches) }) else {
+            throw HostError(message: "\(width)x\(height)\(hiDPI ? " Retina" : "") never appeared. \(diagnosis(state))")
         }
-        guard waitUntil(5, { self.currentMode() == Self.info(wanted) }) else {
-            throw HostError(message: "Mode switch did not take effect; now \(currentMode().map(String.init(describing:)) ?? "unknown")")
+        if !matches(state.current) {
+            let status = ModeTool.set(id, width: width, height: height, retina: hiDPI, executable: executable)
+            guard status == 0 else { throw HostError(message: "Mode switch failed (\(status)). \(diagnosis(state))") }
+            guard waitUntil(5, { state = self.modes(); return matches(state.current) }) else {
+                throw HostError(message: "Mode switch did not take effect. \(diagnosis(state))")
+            }
         }
         return Date().timeIntervalSince(start)
     }
 
-    public func currentMode() -> ModeInfo? { CGDisplayCopyDisplayMode(id).map(Self.info) }
+    public func modes() -> ModeState { ModeTool.read(id, executable: executable) }
+    public func currentMode() -> ModeInfo? { modes().current }
 
-    public func modes() -> [ModeInfo] {
-        ((CGDisplayCopyAllDisplayModes(id, Self.allModes) as? [CGDisplayMode]) ?? []).map(Self.info)
+    private func diagnosis(_ s: ModeState) -> String {
+        "[id \(id), helper running \(process.isRunning), active \(isActive), online \(CGDisplayIsOnline(id) != 0), "
+            + "size \(CGDisplayPixelsWide(id))x\(CGDisplayPixelsHigh(id)), current \(s.current.map(String.init(describing:)) ?? "none"), "
+            + "modes \(s.available)]"
     }
 
     public var isActive: Bool { activeDisplays().contains(id) }
@@ -97,11 +96,6 @@ public final class HostedDisplay {
     public func crash() -> Bool {
         kill(pid, SIGKILL)
         return waitUntil(5) { !self.isActive }
-    }
-
-    private static let allModes = [kCGDisplayShowDuplicateLowResolutionModes: true] as CFDictionary
-    private static func info(_ m: CGDisplayMode) -> ModeInfo {
-        ModeInfo(width: m.width, height: m.height, pixelWidth: m.pixelWidth, pixelHeight: m.pixelHeight, refresh: m.refreshRate)
     }
 }
 
