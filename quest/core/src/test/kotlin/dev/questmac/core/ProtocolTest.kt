@@ -11,10 +11,12 @@ import java.security.KeyPair
 import java.security.spec.ECGenParameterSpec
 import java.security.spec.ECParameterSpec
 import java.security.spec.ECPrivateKeySpec
+import org.json.JSONException
 import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -41,7 +43,7 @@ class ProtocolTest {
         val store = MemorySecrets().apply { if (paired) saved["mac-1"] = hex(v.getString("secret")) }
         val h = ClientHandshake(Identity(v.getString("idQ"), "Quest"), "mac-1", store, keyPair(v.getString("privQ"), v.getString("pubQ")), hex(v.getString("nonceQ")))
         assertEquals(v.getString("commit"), ClientHandshake.unb64(JSONObject(String(h.hello())).getString("commit")).hex())
-        h.finish(JSONObject().put("v", 1).put("id", v.getString("idM")).put("name", "Mac").put("known", paired)
+        h.finish(JSONObject().put("v", 2).put("id", v.getString("idM")).put("name", "Mac").put("known", paired)
             .put("pub", ClientHandshake.b64(hex(v.getString("pubM")))).put("nonce", ClientHandshake.b64(hex(v.getString("nonceM")))).toString().toByteArray())
         val s = h.session
         assertEquals(paired, s.paired)
@@ -63,7 +65,7 @@ class ProtocolTest {
         val store = MemorySecrets().apply { saved["mac-1"] = ByteArray(32) }
         val h = ClientHandshake(Identity("q", "q"), "mac-1", store)
         h.hello()
-        h.finish(JSONObject().put("v", 1).put("id", "evil").put("known", true).put("pub", ClientHandshake.b64(hex(v.getString("pubM"))))
+        h.finish(JSONObject().put("v", 2).put("id", "evil").put("known", true).put("pub", ClientHandshake.b64(hex(v.getString("pubM"))))
             .put("nonce", ClientHandshake.b64(ByteArray(32))).toString().toByteArray())
         assertFalse(h.session.paired)
     }
@@ -81,4 +83,75 @@ class ProtocolTest {
     }
 
     @Test fun keyMapHasNoDuplicates() = assertTrue(MacKeys.all.size == MacKeys.all.toSet().size)
+
+    private fun body(m: ByteArray) = JSONObject(String(m, 1, m.size - 1, Charsets.UTF_8))
+
+    @Test fun viewListsTheLevelOfEachMonitor() = assertArrayEquals(byteArrayOf(52, 2, 1, 3, 2, 1), Msg.view(mapOf(1 to 3, 2 to 1)))
+
+    @Test fun monitorsMessageCarriesTheWantedState() {
+        val layout = Layout("t", "Test", Arc.standard())
+        val spots = Arrange.desktops(layout.monitors, layout.home, 1)
+        val m = Msg.monitors(7, layout, 1, spots, false)
+        assertEquals(Msg.MONITORS, m[0].toInt())
+        val j = body(m)
+        assertEquals(7, j.getInt("rev"))
+        assertEquals(1, j.getInt("primary"))
+        assertFalse(j.getBoolean("main"))
+        val list = j.getJSONArray("monitors")
+        assertEquals(listOf(1, 2, 3), (0 until list.length()).map { list.getJSONObject(it).getInt("id") })
+        val center = list.getJSONObject(0)
+        assertEquals("Center", center.getString("name"))
+        assertEquals(1920, center.getInt("w"))
+        assertEquals(1080, center.getInt("h"))
+        assertEquals(0, center.getInt("x"))
+        assertEquals(0, center.getInt("y"))
+        assertFalse(center.getBoolean("hidden"))
+        assertEquals(2560, list.getJSONObject(1).getInt("w"))
+        // Main Screen is listed only when it is on, with id 0 after the monitors.
+        val withMain = body(Msg.monitors(8, layout, 1, spots, true)).getJSONArray("monitors")
+        assertEquals(0, withMain.getJSONObject(3).getInt("id"))
+    }
+
+    @Test fun macMonitorsParsesFullMinimalAndJunkJson() {
+        val full = JSONObject("""{"rev":7,"max":6,"why":"","monitors":[{"id":1,"state":"adjusted","w":1920,"h":1080,"text":"Smaller"}],"main":{"available":true,"on":false,"w":1470,"h":956,"text":""}}""")
+        MacMonitors.parse(full).let {
+            assertEquals(7, it.rev)
+            assertEquals(6, it.max)
+            assertEquals(MonitorState(1, "adjusted", Points(1920, 1080), "Smaller"), it.monitors.single())
+            assertTrue(it.mainAvailable)
+            assertFalse(it.mainOn)
+            assertEquals(Points(1472, 960), it.mainPoints)
+        }
+        MacMonitors.parse(JSONObject("""{"rev":1,"monitors":[]}""")).let {
+            assertEquals(0, it.max)
+            assertEquals("", it.why)
+            assertTrue(it.monitors.isEmpty())
+            assertFalse(it.mainAvailable)
+            assertNull(it.mainPoints)
+        }
+        // A report without a revision, or a monitor without an id, is damaged.
+        assertThrows(JSONException::class.java) { MacMonitors.parse(JSONObject("""{"rev":"x","monitors":[]}""")) }
+        assertThrows(JSONException::class.java) { MacMonitors.parse(JSONObject("""{"rev":1,"monitors":[{"w":1,"h":1}]}""")) }
+        assertThrows(IllegalArgumentException::class.java) { MacMonitors.parse(JSONObject("""{"rev":1,"monitors":[{"id":1,"w":0,"h":0}]}""")) }
+    }
+
+    @Test fun macStatusParsesFullMinimalAndJunkJson() {
+        MacStatus.parse(JSONObject("""{"battery":0.82,"charging":true,"power":true,"lidClosed":false,"thermal":2,"canSee":true,"canControl":false,"locked":true}""")).let {
+            assertEquals(0.82f, it.battery!!, 1e-6f)
+            assertTrue(it.charging && it.power && it.canSee && it.locked)
+            assertFalse(it.lidClosed || it.canControl)
+            assertEquals(2, it.thermal)
+        }
+        MacStatus.parse(JSONObject("{}")).let {
+            assertNull(it.battery)
+            assertFalse(it.charging || it.canSee || it.locked)
+            assertEquals(0, it.thermal)
+        }
+        // Junk values fall back to defaults or are clamped; nothing throws.
+        MacStatus.parse(JSONObject("""{"battery":"lots","thermal":9}""")).let {
+            assertNull(it.battery)
+            assertEquals(3, it.thermal)
+        }
+        MacStatus.parse(JSONObject("""{"battery":7}""")).let { assertEquals(1f, it.battery!!, 1e-6f) }
+    }
 }

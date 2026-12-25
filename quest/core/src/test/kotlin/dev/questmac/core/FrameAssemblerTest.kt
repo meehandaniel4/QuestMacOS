@@ -87,4 +87,26 @@ class FrameAssemblerTest {
         val r = Random(1)
         repeat(20_000) { a.packet(r.nextBytes(r.nextInt(0, 40)).also { b -> if (b.size > 1) { b[0] = r.nextInt(3).toByte(); b[1] = 0 } }, it.toLong()) }
     }
+
+    private fun keyPacket(stream: Int, id: Int) = ByteBuffer.allocate(Udp.VIDEO_HEADER + 10).put(Udp.VIDEO.toByte()).put(stream.toByte()).putInt(id)
+        .putShort(0).putShort(1).put(1).putLong(0).put(ByteArray(10) { 3 }).array()
+
+    @Test fun startsAtTheFirstFrameItIsGiven() {
+        val out = ArrayList<Frame>()
+        val a = FrameAssembler(0, send = {}, emit = { out += it }, firstFrame = 50)
+        for (id in 49..52) a.packet(keyPacket(0, id), id.toLong())
+        assertEquals(listOf(50, 51, 52), out.map { it.id })
+    }
+
+    @Test fun asksForAKeyframeWhileNothingArrives() {
+        val sent = ArrayList<ByteArray>()
+        val a = FrameAssembler(3, send = { sent += it }, emit = {}, firstFrame = 50)
+        a.poll(0)
+        assertEquals(1, sent.size)
+        assertArrayEquals(byteArrayOf(Udp.KEYFRAME.toByte(), 3), sent[0])
+        a.poll(100)
+        assertEquals(1, sent.size)
+        a.poll(300)
+        assertEquals(2, sent.size)
+    }
 }

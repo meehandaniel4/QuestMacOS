@@ -190,3 +190,79 @@ func probeLid(seconds: Double) async {
         out.check(cap.error == nil && Double(frames) / closed > 30, String(format: "%.1f fps captured and encoded over %.0f s with the lid closed%@", Double(frames) / closed, closed, cap.error.map { ", stopped: \($0)" } ?? ""))
     } catch { out.check(false, error.localizedDescription) }
 }
+
+/// Active display ids as text, read by a fresh process.
+func activeText() -> String {
+    Arrangement.bounds().map { $0.keys.sorted().map { String($0) }.joined(separator: ", ") } ?? "unknown"
+}
+
+/// Places one virtual display left of another, then reads both back from a fresh process.
+func probeArrange() {
+    out.section("Arranging displays")
+    do {
+        let a = try openDisplay(0, Size(w: 1920, h: 1080))
+        let b = try openDisplay(1, Size(w: 1920, h: 1080))
+        defer { a.close(); b.close() }
+        let placed = Arrangement.place([Arrangement.Place(id: a.id, x: 0, y: 0), Arrangement.Place(id: b.id, x: -1920, y: 0)])
+        out.check(placed, "Arrangement request accepted")
+        guard let frames = Arrangement.bounds(), let fa = frames[a.id], let fb = frames[b.id] else {
+            out.check(false, "Could not read the displays back")
+            return
+        }
+        out.line("Display \(a.id): \(fa)")
+        out.line("Display \(b.id): \(fb)")
+        out.check(!fa.intersects(fb) && fb.midX < fa.midX, "Second display is left of the first, not overlapping")
+    } catch { out.check(false, error.localizedDescription) }
+}
+
+/// Mirrors the built-in screen onto a virtual display, then stops. Undone here even when a step fails.
+func probeMirror() {
+    out.section("Mirroring the built-in screen")
+    guard let builtin = Arrangement.builtin() else {
+        out.line("No built-in screen on this Mac, so mirroring is skipped.")
+        return
+    }
+    do {
+        let d = try openDisplay(0, Size(w: 1920, h: 1080))
+        defer { d.close() }
+        var mirrored = false
+        defer { if mirrored { Arrangement.mirror(builtin, onto: nil) } }
+        out.line("Active before: \(activeText())")
+        mirrored = Arrangement.mirror(builtin, onto: d.id)
+        out.check(mirrored, "Built-in screen mirrored onto the virtual display")
+        out.line("Active while mirrored: \(activeText())")
+        let stopped = Arrangement.mirror(builtin, onto: nil)
+        if stopped { mirrored = false }
+        out.check(stopped, "Mirroring stopped")
+        out.line("Active after: \(activeText())")
+        out.check(Arrangement.bounds()?[builtin] != nil, "Built-in screen is active again")
+    } catch { out.check(false, error.localizedDescription) }
+}
+
+/// Holds the Mac awake for a closed-lid test. The lines show the time and lid state each second;
+/// a jump in the timestamps means the Mac slept.
+@MainActor
+func probeLidGuard(seconds: Double) async {
+    out.section("Holding the Mac awake with the lid closed")
+    let clock = DateFormatter()
+    clock.dateFormat = "HH:mm:ss"
+    let hold = LidGuard()
+    // Blocking calls, so they run off the main thread.
+    let started = (try? await offMain { hold.hold() }) ?? false
+    out.check(started, "Hold \(started ? "started" : "was refused, or its helper did not answer")")
+    guard started else { return }
+    out.line("Close the lid now, wait 20 seconds, open it.")
+    let start = Date()
+    var last = start, longest = 0.0
+    while Date().timeIntervalSince(start) < seconds {
+        try? await Task.sleep(for: .seconds(1))
+        let now = Date()
+        longest = max(longest, now.timeIntervalSince(last))
+        last = now
+        let lid = LidGuard.isClosed().map { $0 ? "closed" : "open" } ?? "no lid"
+        out.line("\(clock.string(from: now))  lid \(lid), still running")
+    }
+    // Always released, even when the lid was never closed.
+    _ = try? await offMain { hold.release() }
+    out.check(longest < 3, String(format: "Mac stayed awake (longest pause %.1f s)", longest))
+}

@@ -61,10 +61,10 @@ public final class ServerHandshake {
 
     public func reply(to data: Data) throws -> Data {
         let h = try JSONDecoder().decode(Hello.self, from: data)
-        guard h.v == 1 else { throw ProtocolError("The headset app is a different version. Update both apps.") }
+        guard h.v == 2 else { throw ProtocolError("The headset app is a different version. Update both apps.") }
         guard (1...128).contains(h.id.utf8.count), h.name.utf8.count <= 128, h.commit.count == 32 else { throw ProtocolError("Bad hello") }
         hello = h
-        return try JSONEncoder().encode(Reply(v: 1, id: id, name: name, known: known, pub: key.publicKey.x963Representation, nonce: nonce))
+        return try JSONEncoder().encode(Reply(v: 2, id: id, name: name, known: known, pub: key.publicKey.x963Representation, nonce: nonce))
     }
 
     public func finish(_ data: Data) throws -> SessionKeys {

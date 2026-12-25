@@ -5,6 +5,8 @@ import DisplayHostKit
 let args = Array(CommandLine.arguments.dropFirst())
 if args.first == HostChild.argument { HostChild.run(Array(args.dropFirst())) }
 if args.first == ModeTool.argument { ModeTool.run(Array(args.dropFirst())) }
+if args.first == Arrangement.argument { Arrangement.run(Array(args.dropFirst())) }
+if args.first == LidGuard.argument { LidGuard.run(Array(args.dropFirst())) }
 
 let app = NSApplication.shared
 let delegate = AppDelegate()

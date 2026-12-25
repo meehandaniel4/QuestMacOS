@@ -11,6 +11,7 @@ import dev.questmac.core.PointerLogic
 import dev.questmac.core.PointerSink
 import dev.questmac.core.Pose
 import dev.questmac.core.Quad
+import dev.questmac.core.Target
 import dev.questmac.core.StreamInfo
 import java.util.Locale
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -90,9 +91,9 @@ class Workspace(private val store: MacStore, private val firstHost: String?, pri
 
         val m = monitor
         val dot = m?.let { Quad(Pose(it.at(0.5f, 1f) + it.pose.rotation.rotate(dev.questmac.core.Vec3(0f, -0.05f, 0f)), it.pose.rotation), 0.05f, 0.05f) }
-        val targets = HashMap<Int, Quad>()
-        if (phase == Phase.STREAMING) { m?.let { targets[MONITOR] = it }; dot?.let { targets[OPTIONS] = it } }
-        panelAt?.let { targets[PANEL] = it }
+        val targets = HashMap<Int, Target>()
+        if (phase == Phase.STREAMING) { m?.let { targets[MONITOR] = Target(it) }; dot?.let { targets[OPTIONS] = Target(it) } }
+        panelAt?.let { targets[PANEL] = Target(it) }
         pointer.update(frame.hands, targets, frame.dt)
 
         panelAt?.let { if (panel.draw(content(), hoverButton)) xr().upload(PANEL, panel.bitmap) }

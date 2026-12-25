@@ -11,6 +11,9 @@ data class Hand(
     companion object { const val NONE = 0; const val HAND = 1; const val CONTROLLER = 2; val absent = Hand(NONE, Pose(Vec3(0f, 0f, 0f)), false, false, false) }
 }
 
+/** Something hands can point at. Where [solid] says no, rays pass through to whatever is behind. */
+class Target(val shape: Shape, val solid: (u: Float, v: Float) -> Boolean = { _, _ -> true })
+
 interface PointerSink {
     /** The dot to draw. Null when nothing is pointed at. */
     fun hover(target: Int?, u: Float, v: Float)
@@ -42,11 +45,15 @@ class PointerLogic(private val sink: PointerSink) {
     private var sentU = -1f
     private var sentV = -1f
     private var was = arrayOf(Hand.absent, Hand.absent)
+    /** The hand doing the pointing, as of the last update. Drags of monitors follow its ray. */
+    var hand = Hand.absent; private set
+    /** What is being pressed right now, or null. */
+    val pressed get() = target.takeIf { mode == Mode.PRESS }
     private val smoothU = OneEuro()
     private val smoothV = OneEuro()
 
     /** hands: left, right. targets: pointable rectangles by id. dt in seconds. */
-    fun update(hands: List<Hand>, targets: Map<Int, Quad>, dt: Float) {
+    fun update(hands: List<Hand>, targets: Map<Int, Target>, dt: Float) {
         if (mode == Mode.IDLE) {
             val pressed = hands.indices.firstOrNull { fresh(it, hands[it]) && nearest(hands[it], targets) != null }
             val pick = pressed ?: when {
@@ -57,7 +64,8 @@ class PointerLogic(private val sink: PointerSink) {
             if (pick != active) { active = pick; smoothU.reset(); smoothV.reset() }
         }
         val h = hands[active]
-        val quad = targets[target]
+        hand = h
+        val quad = targets[target]?.shape
         if (mode != Mode.IDLE && (h.kind == Hand.NONE || quad == null)) release()
         when (mode) {
             Mode.IDLE -> idle(h, targets, dt)
@@ -81,7 +89,7 @@ class PointerLogic(private val sink: PointerSink) {
         was = arrayOf(hands[0], hands[1])
     }
 
-    private fun idle(h: Hand, targets: Map<Int, Quad>, dt: Float) {
+    private fun idle(h: Hand, targets: Map<Int, Target>, dt: Float) {
         val found = nearest(h, targets)
         if (found == null) { sink.hover(null, 0f, 0f); smoothU.reset(); smoothV.reset(); return }
         if (found.first != target) { target = found.first; smoothU.reset(); smoothV.reset() }
@@ -114,7 +122,7 @@ class PointerLogic(private val sink: PointerSink) {
     private fun held(h: Hand) = if (button == 0) h.select else h.secondary
     private fun fresh(i: Int, h: Hand) = h.kind != Hand.NONE && ((h.select && !was[i].select) || (h.scroll && !was[i].scroll) || (h.secondary && !was[i].secondary))
 
-    private fun aim(h: Hand, q: Quad, dt: Float, clamp: Boolean = true) {
+    private fun aim(h: Hand, q: Shape, dt: Float, clamp: Boolean = true) {
         val hit = q.hit(h.ray) ?: return
         val u = if (h.kind == Hand.HAND) smoothU.filter(hit.u, dt) else hit.u
         val v = if (h.kind == Hand.HAND) smoothV.filter(hit.v, dt) else hit.v
@@ -122,9 +130,9 @@ class PointerLogic(private val sink: PointerSink) {
         lastV = if (clamp) v.coerceIn(0f, 1f) else v
     }
 
-    private fun nearest(h: Hand, targets: Map<Int, Quad>): Pair<Int, Quad>? =
+    private fun nearest(h: Hand, targets: Map<Int, Target>): Pair<Int, Shape>? =
         if (h.kind == Hand.NONE) null
-        else targets.mapNotNull { (id, q) -> q.hit(h.ray)?.takeIf { it.inside }?.let { Triple(it.distance, id, q) } }.minByOrNull { it.first }?.let { it.second to it.third }
+        else targets.mapNotNull { (id, t) -> t.shape.hit(h.ray)?.takeIf { it.inside && t.solid(it.u, it.v) }?.let { Triple(it.distance, id, t.shape) } }.minByOrNull { it.first }?.let { it.second to it.third }
 }
 
 /** Steady when slow, quick when fast (Casiez et al., 2012). */

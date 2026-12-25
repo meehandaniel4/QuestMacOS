@@ -56,13 +56,13 @@ class ClientHandshake(
     lateinit var session: SessionKeys private set
 
     fun hello(): ByteArray = JSONObject()
-        .put("v", 1).put("id", me.id).put("name", me.name)
+        .put("v", VERSION).put("id", me.id).put("name", me.name)
         .put("known", expectedMac != null && secrets.secret(expectedMac) != null)
         .put("commit", b64(SessionKeys.commit(pub, nonce))).toString().toByteArray()
 
     fun finish(reply: ByteArray): ByteArray {
         val j = JSONObject(String(reply))
-        if (j.optInt("v") != 1) throw ProtocolException("The Mac app is a different version. Update both apps.")
+        if (j.optInt("v") != VERSION) throw ProtocolException("The Mac app is a different version. Update both apps.")
         mac = Identity(j.getString("id"), j.optString("name", "Mac").take(64))
         val macPub = unb64(j.getString("pub"))
         val macNonce = unb64(j.getString("nonce"))
@@ -74,6 +74,8 @@ class ClientHandshake(
     }
 
     companion object {
+        /** Version 2 added the shared UDP link and monitor messages. */
+        const val VERSION = 2
         fun b64(b: ByteArray): String = Base64.getEncoder().encodeToString(b)
         fun unb64(s: String): ByteArray = Base64.getDecoder().decode(s)
         fun verifyCommit(commit: ByteArray, pub: ByteArray, nonce: ByteArray) = MessageDigest.isEqual(commit, SessionKeys.commit(pub, nonce))

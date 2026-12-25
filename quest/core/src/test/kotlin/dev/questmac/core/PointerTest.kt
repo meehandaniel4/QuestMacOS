@@ -14,10 +14,10 @@ class PointerTest {
         override fun scroll(target: Int, dx: Float, dy: Float) { log += if (dy < 0) "scroll-up-hand" else "scroll-down-hand" }
     })
     private val monitor = Quad(Pose(Vec3(0f, 0f, -1f)), 1f, 0.5f)
-    private val targets = mapOf(3 to monitor)
+    private val targets = mapOf(3 to Target(monitor))
     private fun aim(x: Float, y: Float) = Pose(Vec3(x, y, 0f))
     private fun hand(x: Float, y: Float, select: Boolean = false, scroll: Boolean = false, kind: Int = Hand.HAND) = Hand(kind, aim(x, y), select, scroll, false)
-    private fun step(h: Hand, n: Int = 1, t: Map<Int, Quad> = targets) = repeat(n) { logic.update(listOf(Hand.absent, h), t, 1f / 72) }
+    private fun step(h: Hand, n: Int = 1, t: Map<Int, Target> = targets) = repeat(n) { logic.update(listOf(Hand.absent, h), t, 1f / 72) }
 
     @Test fun rayHitsExpectedSpot() {
         val h = monitor.hit(aim(0.25f, 0.125f))!!

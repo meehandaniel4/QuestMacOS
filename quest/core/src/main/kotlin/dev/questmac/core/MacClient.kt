@@ -2,18 +2,15 @@ package dev.questmac.core
 
 import java.io.DataInputStream
 import java.io.IOException
-import java.net.DatagramPacket
-import java.net.DatagramSocket
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.SocketTimeoutException
 import java.nio.ByteBuffer
 import java.util.concurrent.LinkedBlockingQueue
-import java.util.concurrent.atomic.AtomicLong
 import kotlin.concurrent.thread
 import org.json.JSONObject
 
-data class StreamInfo(val stream: Int, val width: Int, val height: Int, val fps: Int, val name: String, val udpPort: Int)
+data class StreamInfo(val stream: Int, val width: Int, val height: Int, val fps: Int, val name: String, val firstFrame: Int = 1, val codec: String = "hevc")
 
 /** One connection to a Mac. Callbacks arrive on background threads. */
 class MacClient(
@@ -28,8 +25,18 @@ class MacClient(
         fun onStreamStop(stream: Int)
         fun onFrame(stream: Int, frame: Frame)
         fun onNotice(text: String)
-        /** Always the last callback, exactly once. */
-        fun onClosed(reason: String)
+        fun onMonitors(state: MacMonitors) {}
+        fun onStatus(status: MacStatus) {}
+        /** The monitor under the Mac's cursor, or null for none. */
+        fun onActive(monitor: Int?) {}
+        /** UDP types 6 and up, on the receiving thread. [body] starts after the type byte. */
+        fun onMedia(type: Int, body: ByteBuffer) {}
+        /** Every type the client doesn't handle itself, without the type byte. */
+        fun onMessage(type: Int, body: ByteArray) {}
+        /** Replaced by onClosed(reason, bye); removed with the old forms. */
+        fun onClosed(reason: String) {}
+        /** Always the last callback, exactly once. [bye] is the reason of a goodbye sent or received, null for a dropout. */
+        fun onClosed(reason: String, bye: String?) = onClosed(reason)
     }
 
     private val socket = Socket()
@@ -38,21 +45,24 @@ class MacClient(
     private lateinit var mac: Identity
     @Volatile private var closed = false
     @Volatile private var closeReason: String? = null
+    @Volatile private var byeReason: String? = null
+    @Volatile private var secure = false
     private var iConfirmed = false
     private var macConfirmed = false
     private var connected = false
     private val outbox = LinkedBlockingQueue<ByteArray>()
-    @Volatile private var video: VideoReceiver? = null
+    /** Opened when the Mac sends its media port. Lives until the connection closes. */
+    @Volatile private var media: MediaLink? = null
+    /** Streams the Mac started before [media] existed: stream to first frame. */
+    private val waiting = HashMap<Int, Int>()
     @Volatile private var verified = false
     private val clock = ClockSync()
-    // One for the whole connection: a key must never be used twice with the same counter.
-    private val udpCounter = AtomicLong()
     /** The Mac ended the session on purpose, so don't reconnect by yourself. */
     @Volatile var endedByMac = false; private set
 
     val roundTripMs get() = clock.bestRttUs / 1000.0
-    val lostFrames get() = video?.assembler?.lostFrames ?: 0
-    val resends get() = video?.assembler?.resends ?: 0
+    val lostFrames get() = media?.totals()?.first ?: 0
+    val resends get() = media?.totals()?.second ?: 0
 
     /** Now, on the Mac's clock. */
     fun macTimeUs() = nowUs() + clock.offsetUs
@@ -71,11 +81,12 @@ class MacClient(
             mac = h.mac
             keys = h.session
             pipe.secure(keys.tcpQ2M, keys.tcpM2Q)
+            secure = true
             thread(name = "mac-send") { sendLoop() }
             thread(name = "mac-ping") { pingLoop() }
             if (keys.paired) connect() else events.onPairing(mac, keys.code)
-            while (true) handle(pipe.read())
-            @Suppress("UNREACHABLE_CODE") ""
+            while (!closed) handle(pipe.read())
+            "Disconnected."
         } catch (e: SocketTimeoutException) {
             if (this::pipe.isInitialized) "The Mac stopped responding. It may be asleep or on another network." else "Couldn't reach the Mac. Check that both are on the same Wi-Fi."
         } catch (e: java.net.ConnectException) {
@@ -85,8 +96,9 @@ class MacClient(
             if (this::keys.isInitialized && keys.paired && !verified) "The pairing with this Mac no longer matches. Choose Try again to pair again."
             else "The Mac closed the connection."
         } catch (e: Exception) { e.message ?: "The connection failed." }
+        end(reason, null)
         shutdown()
-        events.onClosed(closeReason ?: reason)
+        events.onClosed(closeReason ?: reason, byeReason)
     }
 
     private fun connect() {
@@ -110,36 +122,95 @@ class MacClient(
 
     private fun handle(m: ByteArray) {
         verified = true
-        val b = ByteBuffer.wrap(m, 1, m.size - 1)
-        when (m[0].toInt()) {
-            Msg.PONG -> clock.pong(b.long, b.long, nowUs())
+        val type = m[0].toInt() and 0xFF
+        when (type) {
+            Msg.PONG -> ByteBuffer.wrap(m, 1, m.size - 1).let { clock.pong(it.long, it.long, nowUs()) }
             Msg.PAIR_CONFIRMED -> synchronized(this) { macConfirmed = true; finishPairing() }
-            Msg.STREAM_START -> if (connected) {
-                val j = JSONObject(String(m, 1, m.size - 1))
-                val info = StreamInfo(j.getInt("stream"), j.getInt("width"), j.getInt("height"), j.getInt("fps"), j.getString("name"), j.getInt("udpPort"))
-                video?.stop()
-                events.onStream(info)
-                video = VideoReceiver(InetSocketAddress(socket.inetAddress, info.udpPort), info.stream, keys, udpCounter) { events.onFrame(info.stream, it) }
+            Msg.STREAM_START -> if (connected) streamStart(json(m))
+            Msg.STREAM_STOP -> { val s = m[1].toInt() and 0xFF; media?.close(s); waiting.remove(s); events.onStreamStop(s) }
+            Msg.MEDIA -> openMedia(json(m).getInt("udpPort"))
+            Msg.BYE -> {
+                val j = runCatching { json(m) }.getOrDefault(JSONObject())
+                val why = j.optString("reason", "user")
+                endedByMac = true
+                end(j.optString("text").ifEmpty { byeText(why) }, why)
             }
-            Msg.STREAM_STOP -> { video?.stop(); video = null; events.onStreamStop(m[1].toInt()) }
-            Msg.BYE -> { endedByMac = true; close(JSONObject(String(m, 1, m.size - 1)).getString("text")) }
-            Msg.NOTICE -> events.onNotice(JSONObject(String(m, 1, m.size - 1)).getString("text"))
+            Msg.NOTICE -> events.onNotice(json(m).getString("text"))
+            Msg.MONITOR_STATE -> parsed(m, MacMonitors::parse)?.let { events.onMonitors(it) }
+            Msg.ACTIVE -> if (m.size >= 2) (m[1].toInt() and 0xFF).let { events.onActive(if (it == 255) null else it) }
+            Msg.MAC_STATUS -> parsed(m, MacStatus::parse)?.let { events.onStatus(it) }
+            else -> events.onMessage(type, m.copyOfRange(1, m.size))
         }
     }
 
-    fun send(m: ByteArray) { if (!closed) outbox.offer(m) }
-    fun requestKeyframe() { video?.requestKeyframe() }
+    private fun json(m: ByteArray) = JSONObject(String(m, 1, m.size - 1, Charsets.UTF_8))
+    /** Null when the message is damaged; the message is dropped, the connection stays. */
+    private fun <T> parsed(m: ByteArray, parse: (JSONObject) -> T): T? = try { parse(json(m)) } catch (_: Exception) { null }
 
-    fun close(reason: String = "Disconnected.") {
-        closeReason = reason
+    private fun streamStart(j: JSONObject) {
+        val info = StreamInfo(j.getInt("stream"), j.getInt("width"), j.getInt("height"), j.getInt("fps"), j.optString("name", "Monitor"), j.optInt("firstFrame", 1), j.optString("codec", "hevc"))
+        events.onStream(info)
+        // Opened after onStream, so the surface is ready before the first frame arrives.
+        val link = media
+        if (link != null) link.open(info.stream, info.firstFrame) else waiting[info.stream] = info.firstFrame
+    }
+
+    private fun openMedia(port: Int) {
+        // Once per connection: a second link would start its counter at 0 again with the same key.
+        if (media != null) return
+        val link = MediaLink(InetSocketAddress(socket.inetAddress, port), keys, { s, f -> events.onFrame(s, f) }, { t, b -> events.onMedia(t, b) })
+        media = link
+        waiting.forEach { (stream, first) -> link.open(stream, first) }
+        waiting.clear()
+        // close() may have run before media was set; stop here too, then one of the two always does it.
+        if (closed) link.stop()
+    }
+
+    private fun byeText(reason: String) = when (reason) {
+        "replaced" -> "Another headset connected to this Mac."
+        "forgotten" -> "This headset was removed on the Mac. Pair it again to use it."
+        "paused" -> "Paused on the Mac."
+        else -> "Disconnected on the Mac."
+    }
+
+    fun send(m: ByteArray) { if (!closed) outbox.offer(m) }
+
+    /** Asks the Mac for a fresh keyframe on one stream. */
+    fun requestKeyframe(stream: Int = 1) { media?.send(Udp.keyframe(stream)) }
+
+    /** One plaintext datagram over the UDP link, for the microphone. */
+    fun sendMedia(plain: ByteArray) { media?.send(plain) }
+
+    /** The headset no longer wants this stream's packets. */
+    fun closeStream(stream: Int) { media?.close(stream) }
+
+    /** Lost frames and resends for one stream. */
+    fun stats(stream: Int): Pair<Int, Int> = media?.stats(stream) ?: (0 to 0)
+
+    /**
+     * Ends the connection. With [bye] given, the Mac hears why first; the write gets at most 200 ms,
+     * because the UI and XR threads call this.
+     */
+    fun close(reason: String = "Disconnected.", bye: String? = "user") {
+        if (!end(reason, bye)) return
+        if (bye != null && secure) thread(name = "mac-bye", isDaemon = true) { runCatching { pipe.write(Msg.bye(bye)) } }.join(200)
         shutdown()
+    }
+
+    /** The first end wins: its reason and goodbye are the ones reported. */
+    private fun end(reason: String, bye: String?): Boolean = synchronized(this) {
+        if (closed) return false
+        closed = true
+        closeReason = reason
+        byeReason = bye
+        true
     }
 
     private fun shutdown() {
         closed = true
         runCatching { socket.close() }
         outbox.offer(ByteArray(0))
-        video?.stop()
+        media?.stop()
     }
 
     private fun sendLoop() {
@@ -169,49 +240,5 @@ class ClockSync {
         val best = recent.minBy { it.first }
         bestRttUs = best.first
         offsetUs = best.second
-    }
-}
-
-class VideoReceiver(address: InetSocketAddress, private val stream: Int, keys: SessionKeys, private val counter: AtomicLong, emit: (Frame) -> Unit) {
-    private val socket = DatagramSocket().apply { receiveBufferSize = 4 shl 20; soTimeout = 4; connect(address) }
-    private val sealer = SealKey(keys.udpQ2M)
-    private val opener = SealKey(keys.udpM2Q)
-    @Volatile private var stopped = false
-    val assembler = FrameAssembler(stream, send = ::send, emit = emit)
-    private val worker = thread(name = "video-in", priority = Thread.MAX_PRIORITY) { run() }
-
-    private fun send(plain: ByteArray) {
-        val n = counter.getAndIncrement()
-        val body = sealer.seal(n, plain)
-        val out = ByteBuffer.allocate(8 + body.size).putLong(n).put(body).array()
-        runCatching { socket.send(DatagramPacket(out, out.size)) }
-    }
-
-    fun requestKeyframe() = send(Udp.keyframe(stream))
-
-    private fun run() {
-        val packet = DatagramPacket(ByteArray(2048), 2048)
-        var hello = 0L
-        while (!stopped) {
-            val now = System.nanoTime() / 1_000_000
-            // Repeated so a lost hello, or a Mac that forgot us, fixes itself.
-            if (now - hello > 250) { hello = now; send(Udp.hello()) }
-            assembler.poll(now)
-            try {
-                packet.length = 2048
-                socket.receive(packet)
-                if (packet.length < 25) continue
-                val n = ByteBuffer.wrap(packet.data).long
-                assembler.packet(opener.open(n, packet.data, 8, packet.length - 8), System.nanoTime() / 1_000_000)
-            } catch (_: SocketTimeoutException) {
-            } catch (_: java.security.GeneralSecurityException) { // not from our Mac
-            } catch (_: IOException) { if (!stopped) Thread.sleep(20) }
-        }
-    }
-
-    fun stop() {
-        stopped = true
-        socket.close()
-        if (Thread.currentThread() !== worker) worker.join(500)
     }
 }

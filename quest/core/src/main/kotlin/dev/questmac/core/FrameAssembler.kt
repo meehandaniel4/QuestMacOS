@@ -10,7 +10,11 @@ class Frame(val id: Int, val data: ByteArray, val key: Boolean, val shownUs: Lon
  * later frames depend on the lost one and waiting would add delay.
  * Not thread safe. Times are in milliseconds from any steady clock.
  */
-class FrameAssembler(private val stream: Int, private val giveUpMs: Long = 80, private val send: (ByteArray) -> Unit, private val emit: (Frame) -> Unit) {
+class FrameAssembler(
+    private val stream: Int, private val giveUpMs: Long = 80, private val send: (ByteArray) -> Unit, private val emit: (Frame) -> Unit,
+    /** Frames below this number belong to an earlier video and are ignored. */
+    firstFrame: Int = 1,
+) {
     private class Partial(val count: Int, val key: Boolean, val repeat: Boolean, val shownUs: Long, val since: Long) {
         val parts = arrayOfNulls<ByteArray>(count)
         var got = 0
@@ -18,8 +22,8 @@ class FrameAssembler(private val stream: Int, private val giveUpMs: Long = 80, p
     }
 
     private val frames = HashMap<Int, Partial>()
-    private var next = 1
-    private var newest = 0
+    private var next = firstFrame
+    private var newest = firstFrame - 1
     private var newestAt = 0L
     private var needKey = true
     private var blockedSince = -1L

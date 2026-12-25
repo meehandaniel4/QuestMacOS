@@ -3,6 +3,8 @@ package dev.questmac.core
 import java.io.DataInputStream
 import java.io.OutputStream
 import java.nio.ByteBuffer
+import org.json.JSONArray
+import org.json.JSONObject
 
 object Msg {
     const val PING = 1
@@ -10,6 +12,7 @@ object Msg {
     const val PAIR_CONFIRMED = 10
     const val STREAM_START = 20
     const val STREAM_STOP = 21
+    const val MEDIA = 22
     const val POINTER = 30
     const val SCROLL = 31
     const val KEY = 32
@@ -18,6 +21,11 @@ object Msg {
     const val STATS = 40
     const val NOTICE = 41
     const val BYE = 42
+    const val MONITORS = 50
+    const val MONITOR_STATE = 51
+    const val VIEW = 52
+    const val ACTIVE = 53
+    const val MAC_STATUS = 65
 
     private fun build(type: Int, size: Int, fill: ByteBuffer.() -> Unit): ByteArray =
         ByteBuffer.allocate(1 + size).put(type.toByte()).apply(fill).array()
@@ -31,6 +39,26 @@ object Msg {
     fun mouseMove(dx: Float, dy: Float) = build(MOUSE_MOVE, 8) { putFloat(dx).putFloat(dy) }
     fun mouseButton(button: Int, down: Boolean) = build(MOUSE_BUTTON, 2) { put(button.toByte()).put(if (down) 1 else 0) }
     fun stats(json: String) = json.toByteArray().let { build(STATS, it.size) { put(it) } }
+
+    /** The complete wanted state. [spots] places each monitor on the Mac's desktop; id 0 is the Mac's own screen. */
+    fun monitors(rev: Int, layout: Layout, primary: Int, spots: List<Arrange.Spot>, main: Boolean): ByteArray {
+        val at = spots.associateBy { it.id }
+        fun entry(id: Int, name: String, w: Int, h: Int, hidden: Boolean) = JSONObject().put("id", id).put("name", name)
+            .put("w", w).put("h", h).put("x", at[id]?.x ?: 0).put("y", at[id]?.y ?: 0).put("hidden", hidden)
+        val list = layout.monitors.map { entry(it.id, it.name, it.points.width, it.points.height, it.hidden) } +
+            listOfNotNull(if (main) entry(MonitorSpec.MAIN, "Main Screen", 0, 0, false) else null)
+        return json(MONITORS, JSONObject().put("rev", rev).put("primary", primary).put("main", main).put("monitors", JSONArray(list)))
+    }
+
+    /** Level per monitor: 0 not visible, 1 far out of view, 2 in view, 3 looked at. */
+    fun view(levels: Map<Int, Int>): ByteArray = build(VIEW, 1 + levels.size * 2) {
+        put(levels.size.toByte())
+        levels.forEach { (id, level) -> put(id.toByte()).put(level.toByte()) }
+    }
+
+    fun bye(reason: String, text: String = ""): ByteArray = json(BYE, JSONObject().put("reason", reason).put("text", text))
+
+    fun json(type: Int, body: JSONObject): ByteArray = byteArrayOf(type.toByte()) + body.toString().toByteArray(Charsets.UTF_8)
 }
 
 object Udp {
