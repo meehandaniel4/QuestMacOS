@@ -51,6 +51,8 @@ final class MonitorSet: @unchecked Sendable {
     private var bounds: [CGDirectDisplayID: CGRect] = [:]
     private var builtin: CGDirectDisplayID?
     private var mainOn = false
+    /// Different monitors are wanted than the running pass knows. Looking around doesn't count.
+    private var newer = false
     private var dirty = false, working = false, boundsStale = true, checkPending = false, reportAgain = false
     /// Videos that ended by themselves, by generation.
     private var ended: [Int: (generation: Int, why: String)] = [:]
@@ -105,7 +107,7 @@ final class MonitorSet: @unchecked Sendable {
     }
 
     func want(_ w: WantedMonitors) {
-        lock.withLock { wanted = w }
+        lock.withLock { wanted = w; newer = true }
         wake()
     }
 
@@ -125,11 +127,18 @@ final class MonitorSet: @unchecked Sendable {
         lock.withLock {
             link = nil; levels = [:]; failures = [:]; max = Self.mostMonitors; cause = nil
             wanted = WantedMonitors(rev: 0, primary: 0, main: false, monitors: [])
+            newer = true
         }
         await withCheckedContinuation { c in
             lock.withLock { idle.append(c) }
             wake()
         }
+    }
+
+    /// The last resort when removing them properly hangs: a virtual display can't outlive its helper process.
+    func killAll() {
+        let left = lock.withLock { screens.values.map(\.display) }
+        for d in left where d.isRunning { kill(d.pid, SIGKILL) }
     }
 
     func requestKeyframe(_ stream: Int) { lock.withLock { videos[stream] }?.capture.encoder.requestKeyframe() }
@@ -208,7 +217,7 @@ final class MonitorSet: @unchecked Sendable {
     private func work() async {
         while true {
             let more = lock.withLock { () -> Bool in
-                if dirty { dirty = false; return true }
+                if dirty { dirty = false; newer = false; return true }
                 working = false
                 return false
             }
@@ -225,7 +234,7 @@ final class MonitorSet: @unchecked Sendable {
     }
 
     /// Something newer is wanted, so finishing this pass would be wasted work.
-    private var outdated: Bool { lock.withLock { dirty } }
+    private var outdated: Bool { lock.withLock { newer } }
 
     private func apply() async {
         guard let want = lock.withLock({ wanted }) else { return }

@@ -44,8 +44,8 @@ class LiveMacTest {
         while (!test()) { assertTrue("Timed out waiting for $what", System.nanoTime() < end); Thread.sleep(10) }
     }
 
-    private fun open(store: MemorySecrets, mac: String?): Log = Log().also {
-        it.client = MacClient(InetSocketAddress("localhost", 47820), Identity("live-test", "Live test"), mac, store, it)
+    private fun open(store: MemorySecrets, mac: String?, cable: InetSocketAddress? = null): Log = Log().also {
+        it.client = MacClient(InetSocketAddress("localhost", 47820), Identity("live-test", "Live test"), mac, store, it, cable)
         it.client.start()
     }
 
@@ -96,20 +96,30 @@ class LiveMacTest {
         first.client.close(bye = null)
         waitFor(2000, "close") { first.closed != null }
         t = System.nanoTime()
-        val second = open(store, store.saved.keys.single())
+        // This time the way it goes over a USB cable: everything through TCP.
+        val second = open(store, store.saved.keys.single(), InetSocketAddress("localhost", 47820))
         waitFor(10_000, "connection") { second.connected }
         model.connected(clock); want(second)
         waitFor(10_000, "video after reconnecting") { second.count(1) > 0 && second.count(3) > 0 }
         println("reconnected with video in ${(System.nanoTime() - t) / 1_000_000} ms")
         assertEquals("a known headset must not pair again", null, second.code)
         assertEquals("the size survived", 1.6f, second.streams.getValue(3).let { it.width.toFloat() / it.height }, 0.02f)
-        second.client.close()
+        assertTrue(second.client.onCable)
+        val before = second.count(1)
+        repeat(120) { i -> second.client.send(Msg.pointer(1, 0, 0, 0.2f + i * 0.005f, 0.5f)); Thread.sleep(16) }
+        val u = second.delays[1]!!.sorted()
+        println("monitor 1 over the cable path: ${second.count(1) - before} frames, ms p50 %.1f p95 %.1f, lost ${second.client.lostFrames}, resends ${second.client.resends}".format(Stat.p(u, .5), Stat.p(u, .95)))
+        assertTrue("video must flow over the cable path", second.count(1) - before > 20)
+        assertEquals(0, second.client.resends)
+        // Vanish. live-test.sh checks that the Mac takes its monitors away.
+        second.client.close(bye = null)
 
         // Someone who knows the names but not the secret gets nowhere.
         val thief = MemorySecrets().apply { saved[store.saved.keys.single()] = ByteArray(32) }
         val third = open(thief, thief.saved.keys.single())
         waitFor(5000, "rejection") { third.closed != null }
         assertTrue(!third.closed!!.isEmpty() && !third.connected || third.streams.isEmpty())
+        Thread.sleep(12_000)
     }
 
     private object Stat { fun p(s: List<Double>, q: Double) = if (s.isEmpty()) Double.NaN else s[minOf(s.size - 1, (s.size * q).toInt())] }

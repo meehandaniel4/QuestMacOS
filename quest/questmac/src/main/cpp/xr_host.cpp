@@ -611,6 +611,7 @@ private:
         // Optional extensions are enabled only when present; the app works without them.
         auto want = [&](const char* e) { if (!has(e)) return false; ext.push_back(e); return true; };
         filter_ = want(XR_FB_COMPOSITION_LAYER_SETTINGS_EXTENSION_NAME);
+        flip_ = want(XR_FB_COMPOSITION_LAYER_IMAGE_LAYOUT_EXTENSION_NAME);
         hands_ = has(XR_FB_HAND_TRACKING_AIM_EXTENSION_NAME) && want(XR_EXT_HAND_TRACKING_EXTENSION_NAME) && want(XR_FB_HAND_TRACKING_AIM_EXTENSION_NAME);
         colorSpace_ = want(XR_FB_COLOR_SPACE_EXTENSION_NAME);
         // Storage and query depend on the base extension, so all three are enabled together or not at all.
@@ -642,7 +643,7 @@ private:
         anchorsSupported_ = spatial_ && se.supportsSpatialEntity;
         Note("Headset: " + std::string(sp.systemName) + ", max layers " + std::to_string(sp.graphicsProperties.maxLayerCount) +
              ", max layer size " + std::to_string(sp.graphicsProperties.maxSwapchainImageWidth) + "x" + std::to_string(sp.graphicsProperties.maxSwapchainImageHeight) +
-             ", text filtering " + (filter_ ? "yes" : "no") + ", hand tracking " + (hands_ ? "yes" : "no") +
+             ", video flip " + (flip_ ? "yes" : "no") + ", text filtering " + (filter_ ? "yes" : "no") + ", hand tracking " + (hands_ ? "yes" : "no") +
              ", spatial anchors " + (anchorsSupported_ ? "yes" : "no"));
     }
 
@@ -916,6 +917,10 @@ private:
         XrCompositionLayerSettingsFB settings{XR_TYPE_COMPOSITION_LAYER_SETTINGS_FB};
         settings.layerFlags = XR_COMPOSITION_LAYER_SETTINGS_QUALITY_SUPER_SAMPLING_BIT_FB;
         const void* next = filter_ ? &settings : nullptr;
+        // A video decoder writes the top row first, the compositor expects the bottom one.
+        XrCompositionLayerImageLayoutFB flipped{XR_TYPE_COMPOSITION_LAYER_IMAGE_LAYOUT_FB};
+        flipped.next = const_cast<void*>(next);
+        flipped.flags = XR_COMPOSITION_LAYER_IMAGE_LAYOUT_VERTICAL_FLIP_BIT_FB;
 
         std::vector<std::pair<int, Placement>> drawable;
         for (auto& p : placed) {
@@ -938,7 +943,8 @@ private:
             submit.push_back(reinterpret_cast<XrCompositionLayerBaseHeader*>(&pt));
             for (auto& [id, p] : drawable) {
                 auto it = layers_.find(id);
-                XrCompositionLayerQuad q{XR_TYPE_COMPOSITION_LAYER_QUAD, next};
+                const bool video = it->second.textures.empty();
+                XrCompositionLayerQuad q{XR_TYPE_COMPOSITION_LAYER_QUAD, video && flip_ ? &flipped : next};
                 if (!it->second.textures.empty()) q.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
                 q.space = space_;
                 q.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
@@ -1017,7 +1023,7 @@ private:
     EGLContext context_ = EGL_NO_CONTEXT;
     EGLSurface surface_ = EGL_NO_SURFACE;
     Anchors anchors_;
-    bool filter_ = false, hands_ = false, colorSpace_ = false, spatial_ = false, anchorsSupported_ = false;
+    bool filter_ = false, flip_ = false, hands_ = false, colorSpace_ = false, spatial_ = false, anchorsSupported_ = false;
     bool focused_ = false, running_ = false, exitRequested_ = false, limitNoted_ = false;
 };
 

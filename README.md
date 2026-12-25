@@ -2,7 +2,7 @@
 
 Use a Mac on floating monitors in Meta Quest 3 passthrough. Personal, sideloaded project.
 
-**Status: Phase 2, not yet tried on a real headset.** Up to six monitors, each movable and resizable anywhere in the room, with the MacBook's own screen as an option. Streaming is over Wi-Fi. The final glass design, saved layouts, settings and streaming over USB come in later phases.
+**Status: Phase 2, not yet tried on a real headset.** Up to six monitors, each movable and resizable anywhere in the room, with the MacBook's own screen as an option. Streaming is over USB or Wi-Fi. The final glass design, saved layouts, and settings come in later phases.
 
 | Folder | What it is |
 |---|---|
@@ -69,7 +69,9 @@ If installing says the signatures don't match, uninstall first with `adb uninsta
 
 The Mac's own keyboard and trackpad keep working across all monitors, and so do a keyboard and mouse paired to the headset.
 
-**Get your normal displays back:** choose **Restore Displays Now** or **Quit** in the Mac's menu bar. If the headset vanishes, the monitors and their windows wait 5 minutes for it to return. If the app crashes, macOS removes them.
+**Get your normal displays back:** choose **Restore Displays Now** or **Quit** in the Mac's menu bar. Or press **Control-Option-Command-R**, which also works when you can't reach the menu bar. If the headset disconnects, all its monitors go away by themselves: at once when you quit or take it off, after 5 seconds when the connection drops. If the app crashes, macOS removes them.
+
+**Over USB:** plug the headset into the Mac and allow USB debugging. QuestMac uses the cable by itself the next time the headset connects, and goes back to Wi-Fi when you unplug it. Pair over Wi-Fi first. The general menu shows which one is in use. On Wi-Fi, use a 5 or 6 GHz network: 2.4 GHz is too slow for several monitors.
 
 If the headset can't find the Mac, connect by address:
 
@@ -174,7 +176,7 @@ If installing says the signatures don't match, uninstall first: `adb uninstall d
 
 - At most six monitors, Main Screen included. How many your Mac and headset really manage hasn't been measured yet. Monitors you aren't looking at run at a lower frame rate.
 - A resize is instant in the headset; the Mac takes a few seconds to switch to the new resolution.
-- Wi-Fi only for now. A USB cable installs the app and copies logs, but doesn't carry video yet. No audio, clipboard or curve yet.
+- Streaming over USB needs `adb` in `~/platform-tools`, the Android SDK folder or Homebrew, and USB debugging allowed. No audio, clipboard or curve yet.
 - The headset's delay number ends at its video decoder. Showing the picture adds roughly one or two display frames that it can't see.
 - Hands appear behind monitors, because monitors are drawn over the passthrough view.
 - With the lid closed the Mac should stay awake while a headset is connected. This depends on a private macOS call and is untested with a real closed lid.

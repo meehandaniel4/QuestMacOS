@@ -13,6 +13,8 @@ sleep 2
 result=$?
 # The headset's log must have reached the Mac, next to the Mac's own.
 grep -q "live test log line" ~/Library/Logs/QuestMac/headset.log && [ -s ~/Library/Logs/QuestMac/mac.log ] || { echo "error: the log files are incomplete"; ls -la ~/Library/Logs/QuestMac; tail -5 ~/Library/Logs/QuestMac/headset.log; result=1; }
+# Nobody may be left with invisible monitors after a headset vanishes. The app is still running here.
+for m in 1 3; do grep -q "Removed monitor $m" build-live.log || { echo "error: monitor $m stayed after the headset vanished"; result=1; }; done
 echo "--- Mac app log"
 awk '/^pointer/ { if (n++ % 60) next } { print }' build-live.log | head -120
 exit $result

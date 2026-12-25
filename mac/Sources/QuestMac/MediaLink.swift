@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import MacStream
+import Network
 import QuestMacCore
 import Security
 
@@ -29,7 +30,12 @@ final class MediaLink: @unchecked Sendable {
     private let queue = DispatchQueue(label: "questmac.media", qos: .userInteractive)
     private var source: DispatchSourceRead?
     private var timer: DispatchSourceTimer?
-    private var peer: Data?
+    /// Where the headset listens: a UDP address, or the TCP connection that came over USB.
+    private enum Path { case udp(Data), cable(NWConnection) }
+    private var peer: Path?
+    /// Bytes handed to the USB connection that it hasn't taken yet.
+    private var pending = 0
+    private var onCable: Bool { if case .cable = peer { return true } else { return false } }
     /// Only transmit() advances it.
     private var counter: UInt64 = 0
     private var lastHello: UInt64?
@@ -73,7 +79,8 @@ final class MediaLink: @unchecked Sendable {
         let t = DispatchSource.makeTimerSource(queue: queue)
         t.schedule(deadline: .now() + 0.02, repeating: 0.02)
         t.setEventHandler { [weak self] in
-            guard let self else { return }
+            // Over USB nothing gets lost, so there is nothing to announce.
+            guard let self, !self.onCable else { return }
             for p in self.streams.values where p.frame > 0 { self.transmit(p.latest) }
         }
         t.resume()
@@ -113,7 +120,38 @@ final class MediaLink: @unchecked Sendable {
     func stop() {
         onKeyframe = nil
         onPacket = nil
-        queue.sync { stopped = true; timer?.cancel(); source?.cancel() }
+        queue.sync {
+            stopped = true; timer?.cancel(); source?.cancel()
+            if case let .cable(c) = peer { c.cancel() }
+            peer = nil
+        }
+    }
+
+    /// Video goes over this connection from now on. Each packet follows its length; nothing else changes.
+    func use(_ c: NWConnection) {
+        queue.async { [self] in
+            guard !stopped else { c.cancel(); return }
+            read(c)
+        }
+    }
+
+    private func read(_ c: NWConnection) {
+        c.receive(minimumIncompleteLength: 4, maximumLength: 4) { [weak self] d, _, _, _ in
+            guard let self, let d, d.count == 4 else { self?.lost(c); return }
+            let n = d.reduce(0) { $0 << 8 | Int($1) }
+            guard n > 24, n <= 2048 else { self.lost(c); return }
+            c.receive(minimumIncompleteLength: n, maximumLength: n) { [weak self] d, _, _, _ in
+                guard let self, let d, d.count == n else { self?.lost(c); return }
+                self.queue.async { self.packet([UInt8](d), .cable(c)) }
+                self.read(c)
+            }
+        }
+    }
+
+    /// The cable was pulled. The headset comes back over Wi-Fi with a new session.
+    private func lost(_ c: NWConnection) {
+        c.cancel()
+        queue.async { [self] in if case let .cable(now) = peer, now === c { peer = nil } }
     }
 
     /// Sends 16 packets, waits a little so Wi-Fi buffers don't overflow (about 600 Mbps), and goes
@@ -123,9 +161,10 @@ final class MediaLink: @unchecked Sendable {
         sending = true
         queue.async { [self] in
             sending = false
-            guard !stopped else { return }
+            // USB takes what it can. Waiting here keeps old pictures from piling up in its buffers.
+            guard !stopped, !onCable || pending < 128 << 10 else { return }
             waiting.next().forEach(transmit)
-            if !waiting.isEmpty { usleep(250); pump() }
+            if !waiting.isEmpty { if !onCable { usleep(250) }; pump() }
         }
     }
 
@@ -136,9 +175,18 @@ final class MediaLink: @unchecked Sendable {
         guard let body = try? sealer.seal(n, plain) else { return }
         var d = Data(withUnsafeBytes(of: n.bigEndian) { Data($0) })
         d.append(body)
+        guard case let .udp(address) = peer else {
+            guard case let .cable(c) = peer else { return }
+            let framed = Data(withUnsafeBytes(of: UInt32(d.count).bigEndian) { Data($0) }) + d
+            pending += framed.count
+            c.send(content: framed, completion: .contentProcessed { [weak self] _ in
+                self?.queue.async { [weak self] in self?.pending -= framed.count; self?.pump() }
+            })
+            return
+        }
         for _ in 0..<5 {
             let sent = d.withUnsafeBytes { b in
-                peer.withUnsafeBytes { p in
+                address.withUnsafeBytes { p in
                     sendto(fd, b.baseAddress, b.count, 0, p.baseAddress!.assumingMemoryBound(to: sockaddr.self), socklen_t(p.count))
                 }
             }
@@ -154,24 +202,35 @@ final class MediaLink: @unchecked Sendable {
             var from = sockaddr_storage(), len = socklen_t(MemoryLayout<sockaddr_storage>.size)
             let n = withUnsafeMutablePointer(to: &from) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { recvfrom(fd, &buf, buf.count, 0, $0, &len) } }
             guard n >= 0 else { return }
-            guard n > 24 else { continue }
-            let count = buf[0..<8].reduce(UInt64(0)) { $0 << 8 | UInt64($1) }
-            guard let plain = try? opener.open(count, Data(buf[8..<n])), let type = plain.first else { continue }
-            if type >= 7 { onPacket?(type, Data(plain.dropFirst())); continue }
-            guard let request = try? VideoRequest(plain) else { continue }
-            switch request {
-            case .hello:
-                // A recorded hello must not be able to redirect the video.
-                guard lastHello.map({ count > $0 }) ?? true else { continue }
-                lastHello = count
-                let address = withUnsafeBytes(of: &from) { Data($0.prefix(Int(len))) }
-                if address != peer { peer = address; for s in streams.keys.sorted() { onKeyframe?(s) } }
-            case let .resend(stream, frame, indexes):
-                guard let p = streams[stream] else { continue }
-                waiting.addFirst(p.packets(frame: frame, indexes: indexes), stream: stream)
-                pump()
-            case let .keyframe(stream): onKeyframe?(stream)
+            packet(Array(buf[0..<n]), .udp(withUnsafeBytes(of: &from) { Data($0.prefix(Int(len))) }))
+        }
+    }
+
+    private func packet(_ buf: [UInt8], _ path: Path) {
+        guard !stopped, buf.count > 24 else { return }
+        let count = buf[0..<8].reduce(UInt64(0)) { $0 << 8 | UInt64($1) }
+        guard let plain = try? opener.open(count, Data(buf[8...])), let type = plain.first else { return }
+        if type >= 7 { onPacket?(type, Data(plain.dropFirst())); return }
+        guard let request = try? VideoRequest(plain) else { return }
+        switch request {
+        case .hello:
+            // A recorded hello must not be able to redirect the video.
+            guard lastHello.map({ count > $0 }) ?? true else { return }
+            lastHello = count
+            switch (path, peer) {
+            case let (.udp(new), .udp(old)?) where new == old: return
+            case let (.cable(new), .cable(old)?) where new === old: return
+            default: break
             }
+            peer = path
+            pending = 0
+            for s in streams.keys.sorted() { onKeyframe?(s) }
+            pump()
+        case let .resend(stream, frame, indexes):
+            guard let p = streams[stream] else { return }
+            waiting.addFirst(p.packets(frame: frame, indexes: indexes), stream: stream)
+            pump()
+        case let .keyframe(stream): onKeyframe?(stream)
         }
     }
 }

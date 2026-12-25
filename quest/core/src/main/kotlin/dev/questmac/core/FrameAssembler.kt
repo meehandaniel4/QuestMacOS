@@ -14,6 +14,8 @@ class FrameAssembler(
     private val stream: Int, private val giveUpMs: Long = 80, private val send: (ByteArray) -> Unit, private val emit: (Frame) -> Unit,
     /** Frames below this number belong to an earlier video and are ignored. */
     firstFrame: Int = 1,
+    /** Nothing gets lost or overtaken on the way (USB), so packets are never asked for again. */
+    private val reliable: Boolean = false,
 ) {
     private class Partial(val count: Int, val key: Boolean, val repeat: Boolean, val shownUs: Long, val since: Long) {
         val parts = arrayOfNulls<ByteArray>(count)
@@ -104,6 +106,7 @@ class FrameAssembler(
     }
 
     private fun ask(id: Int, f: Partial?, now: Long) {
+        if (reliable) return
         if (f != null && f.got == f.count) return
         if (now - (askedAt[id] ?: Long.MIN_VALUE / 2) < 12) return
         val missing = when {

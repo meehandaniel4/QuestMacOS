@@ -5,7 +5,7 @@ import QuestMacCore
 /// One headset's TCP connection: handshake, pairing, then sealed messages.
 /// Everything runs on `queue`.
 final class Link: @unchecked Sendable {
-    enum State { case hello, key, pairing, ready, closed }
+    enum State { case hello, key, pairing, ready, handedOver, closed }
 
     let connection: NWConnection
     private(set) var state = State.hello
@@ -18,6 +18,8 @@ final class Link: @unchecked Sendable {
     var onReady: ((Link) -> Void)?
     var onMessage: ((Link, Incoming) -> Void)?
     var onClose: ((Link, String) -> Void)?
+    /// This connection carries video for the session with this token. It no longer belongs to the link.
+    var onMedia: ((Link, String) -> Void)?
 
     private let handshake: ServerHandshake
     private let store: PairStore
@@ -47,7 +49,7 @@ final class Link: @unchecked Sendable {
 
     private func readFrame() {
         connection.receive(minimumIncompleteLength: 4, maximumLength: 4) { [weak self] d, _, _, _ in
-            guard let self, self.state != .closed else { return }
+            guard let self, self.state != .closed, self.state != .handedOver else { return }
             guard let d, d.count == 4 else { self.close("The headset disconnected"); return }
             let n = d.reduce(0) { $0 << 8 | Int($1) }
             // Before pairing, a stranger may only send small messages.
@@ -55,7 +57,7 @@ final class Link: @unchecked Sendable {
             self.connection.receive(minimumIncompleteLength: n, maximumLength: n) { [weak self] d, _, _, _ in
                 guard let self, self.state != .closed else { return }
                 guard let d, d.count == n else { self.close("The headset disconnected"); return }
-                do { try self.handle(d); self.readFrame() } catch { self.close(error.localizedDescription) }
+                do { try self.handle(d); if self.state != .handedOver { self.readFrame() } } catch { self.close(error.localizedDescription) }
             }
         }
     }
@@ -64,6 +66,12 @@ final class Link: @unchecked Sendable {
         lastHeard = Date()
         switch state {
         case .hello:
+            if let j = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any], j["t"] as? String == "media" {
+                state = .handedOver
+                connection.stateUpdateHandler = nil
+                onMedia?(self, j["token"] as? String ?? "")
+                return
+            }
             write(try handshake.reply(to: d))
             state = .key
         case .key:
@@ -78,7 +86,7 @@ final class Link: @unchecked Sendable {
             case .pairConfirmed: peerConfirmed = true; finishPairing()
             default: if state == .ready { onMessage?(self, m) }
             }
-        case .closed: break
+        case .handedOver, .closed: break
         }
     }
 
@@ -119,7 +127,7 @@ final class Link: @unchecked Sendable {
     }
 
     func close(_ why: String) {
-        guard state != .closed else { return }
+        guard state != .closed, state != .handedOver else { return }
         state = .closed
         connection.cancel()
         onClose?(self, why)

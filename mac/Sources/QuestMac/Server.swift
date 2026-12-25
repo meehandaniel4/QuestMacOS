@@ -33,8 +33,13 @@ final class Server: @unchecked Sendable {
     private let lidQueue = DispatchQueue(label: "questmac.lid")
     private var activity: NSObjectProtocol?
     private let name = Host.current().localizedName ?? "Mac"
-    /// How long monitors and their windows stay after the headset disappears.
-    private static let keepDisplays: TimeInterval = 300
+    /// A dropped connection usually comes back within seconds. After that every monitor goes away,
+    /// so nobody is left with a Mac whose windows are on screens they can't see.
+    private static let keepDisplays: TimeInterval = 5
+    private static let quietAfterRestore: TimeInterval = 30
+    /// Until then headsets are turned away, or one that reconnects by itself would undo Restore Displays.
+    private var closedUntil = Date.distantPast
+    private let cable = Cable()
 
     init(store: PairStore) { self.store = store }
 
@@ -45,6 +50,7 @@ final class Server: @unchecked Sendable {
         monitors.onStreamStop = { [weak self] s in self?.tell(Outgoing.streamStop(s)) }
         watcher.onChange = { [weak self] s in self?.tell(Outgoing.status(s)) }
         watcher.start()
+        cable.start()
         // Undo what a crash may have left behind before anything new starts.
         DispatchQueue.global(qos: .userInitiated).async { [self] in
             LidGuard.clear()
@@ -92,6 +98,13 @@ final class Server: @unchecked Sendable {
         l.onPairing = { [weak self] in self?.askToPair($0) }
         l.onReady = { [weak self] in self?.begin($0) }
         l.onMessage = { [weak self] in self?.message($0, $1) }
+        l.onMedia = { [weak self] l, token in
+            guard let self else { l.connection.cancel(); return }
+            self.links[ObjectIdentifier(l)] = nil
+            guard let media = self.media, media.token == token else { l.connection.cancel(); return }
+            log("Video goes over USB")
+            media.use(l.connection)
+        }
         l.onClose = { [weak self] in self?.closed($0, $1) }
         l.start()
     }
@@ -119,6 +132,10 @@ final class Server: @unchecked Sendable {
 
     private func begin(_ l: Link) {
         endPairing(l)
+        guard Date() >= closedUntil else {
+            l.goodbye("user", "The Mac's displays were just restored. Choose Try again to connect.")
+            return
+        }
         // The newest connection wins: usually the same headset coming back.
         if let old = active { active = nil; old.goodbye("replaced", "Another headset connected to this Mac.") }
         media?.stop()
@@ -193,8 +210,8 @@ final class Server: @unchecked Sendable {
         case let .view(levels): monitors.view(levels)
         case let .stats(d): report(d)
         case let .bye(reason):
-            // "paused" means the headset was taken off; it will be back.
-            l.isFinal = reason == "user"
+            // Said on purpose, "paused" (taken off) included, so nobody is looking at the monitors now.
+            l.isFinal = true
             l.close(reason == "user" ? "Disconnected in the headset" : "The headset paused")
         case .command("retry", _): monitors.retry()
         case .command("restoreDisplays", _): disconnect()
@@ -249,7 +266,19 @@ final class Server: @unchecked Sendable {
         removal?.cancel()
         removal = nil
         if active == nil { status(.waiting); keepAwake(false) }
-        Task { [monitors] in await monitors.removeAll(); done?() }
+        let finished = Finished()
+        Task { [monitors] in
+            await monitors.removeAll()
+            finished.value = true
+            await offMain { MonitorSet.endLeftoverMirroring() }
+            done?()
+        }
+        queue.asyncAfter(deadline: .now() + 8) { [self] in
+            // A headset that connected meanwhile has new monitors, which are wanted.
+            guard !finished.value, active == nil else { return }
+            log(Problem.displayLayout.says("Removing the monitors took too long, ending them by force"))
+            monitors.killAll()
+        }
     }
 
     private func checkLinks() {
@@ -272,6 +301,7 @@ final class Server: @unchecked Sendable {
     /// The way back to normal displays, whatever state things are in.
     func restore() {
         queue.async { [self] in
+            closedUntil = Date().addingTimeInterval(Self.quietAfterRestore)
             if active != nil { disconnect(); return }
             removeMonitors { MonitorSet.endLeftoverMirroring() }
         }
@@ -297,4 +327,11 @@ final class Server: @unchecked Sendable {
     }
 
     private func status(_ s: Status) { DispatchQueue.main.async { self.onStatus?(s) } }
+}
+
+/// Set once from one task and read from a timer.
+private final class Finished: @unchecked Sendable {
+    private let lock = NSLock()
+    private var done = false
+    var value: Bool { get { lock.withLock { done } } set { lock.withLock { done = newValue } } }
 }

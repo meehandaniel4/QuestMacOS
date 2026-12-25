@@ -36,6 +36,8 @@ class Workspace(
         const val PANEL_WIDTH = 0.6f
         /** The menu that isn't about one monitor. */
         const val GENERAL = -1
+        /** The headset itself, where adb puts the Mac when a cable is plugged in. See Cable.swift. */
+        val USB = java.net.InetSocketAddress("127.0.0.1", 47820)
     }
 
     private enum class Phase { SEARCHING, CONNECTING, PAIRING, STREAMING, RECONNECTING, FAILED }
@@ -183,7 +185,7 @@ class Workspace(
                 phase = Phase.STREAMING
                 notice = null
                 panelAt = null
-                QuestLog.write("Connected, ${health()}")
+                QuestLog.write("Connected over ${if (c.onCable) "USB" else "Wi-Fi"}, ${health()}")
                 QuestLog.attach(c::send)
                 monitors.connected()
             }
@@ -195,7 +197,7 @@ class Workspace(
             override fun onStatus(status: MacStatus) = mine { QuestLog.write("Mac: $status") }
             override fun onActive(monitor: Int?) = mine { monitors.onActive(monitor) }
             override fun onClosed(reason: String, bye: String?) = mine { closed(reason, bye, c.endedByMac) }
-        })
+        }, cable = USB)
         client = c
         c.start()
     }
@@ -229,7 +231,7 @@ class Workspace(
         phase = Phase.SEARCHING
     }
 
-    /** The headset was taken off or another app opened. The Mac keeps the monitors for a while. */
+    /** The headset was taken off or another app opened. The Mac removes the monitors; macOS remembers their windows. */
     fun pause() { paused = true; QuestLog.write("Paused"); releaseKeys(); client?.close("Paused", "paused") }
     fun resume() { paused = false; QuestLog.write("Resumed") }
 
@@ -298,7 +300,7 @@ class Workspace(
             lines += String.format(Locale.US, "%s: %.0f fps, delay %s ms, slowest %s ms", monitors.model.spec(id)?.name ?: "$id", fps, ms(p50), ms(p95))
         }
         // Drawing the panel every second is only worth it while it's open.
-        if (menu == GENERAL) statsLine = (lines + String.format(Locale.US, "Wi-Fi round trip %.1f ms, frames lost %d", c.roundTripMs, c.lostFrames)).joinToString("\n")
+        if (menu == GENERAL) statsLine = (lines + String.format(Locale.US, "Over %s, round trip %.1f ms, frames lost %d", if (c.onCable) "USB" else "Wi-Fi", c.roundTripMs, c.lostFrames)).joinToString("\n")
         val json = JSONObject().put("rtt", (c.roundTripMs * 100).toInt() / 100.0).put("lost", c.lostFrames).put("resends", c.resends).put("streams", streams)
         c.send(Msg.stats(json.toString()))
         // Often enough to see a trend, seldom enough to keep the log short.

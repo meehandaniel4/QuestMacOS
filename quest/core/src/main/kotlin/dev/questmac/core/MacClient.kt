@@ -16,6 +16,8 @@ data class StreamInfo(val stream: Int, val width: Int, val height: Int, val fps:
 class MacClient(
     private val address: InetSocketAddress, private val me: Identity, private val knownMac: String?,
     private val secrets: SecretStore, private val events: Events,
+    /** Where the Mac answers when a USB cable connects both. Tried first. */
+    private val cable: InetSocketAddress? = null,
 ) {
     interface Events {
         /** First connection: show the code and call confirmPairing() if the person says it matches. */
@@ -37,7 +39,9 @@ class MacClient(
         fun onClosed(reason: String, bye: String?)
     }
 
-    private val socket = Socket()
+    @Volatile private var socket = Socket()
+    /** True when this connection runs over the USB cable. */
+    @Volatile var onCable = false; private set
     private lateinit var pipe: FramePipe
     private lateinit var keys: SessionKeys
     private lateinit var mac: Identity
@@ -69,8 +73,8 @@ class MacClient(
 
     private fun run() {
         val reason = try {
+            reach()
             socket.tcpNoDelay = true
-            socket.connect(address, 4000)
             socket.soTimeout = 4000
             pipe = FramePipe(DataInputStream(socket.getInputStream().buffered()), socket.getOutputStream())
             val h = ClientHandshake(me, knownMac, secrets)
@@ -97,6 +101,16 @@ class MacClient(
         end(reason, null)
         shutdown()
         events.onClosed(closeReason ?: reason, byeReason)
+    }
+
+    private fun reach() {
+        if (cable != null) {
+            try { socket.connect(cable, 500); onCable = true; return } catch (_: IOException) { runCatching { socket.close() } }
+            socket = Socket()
+            // close() may have run on the old one.
+            if (closed) throw IOException("Closed")
+        }
+        socket.connect(address, 4000)
     }
 
     private fun connect() {
@@ -126,7 +140,7 @@ class MacClient(
             Msg.PAIR_CONFIRMED -> synchronized(this) { macConfirmed = true; finishPairing() }
             Msg.STREAM_START -> if (connected) streamStart(json(m))
             Msg.STREAM_STOP -> { val s = m[1].toInt() and 0xFF; media?.close(s); waiting.remove(s); events.onStreamStop(s) }
-            Msg.MEDIA -> openMedia(json(m).getInt("udpPort"))
+            Msg.MEDIA -> json(m).let { openMedia(it.getInt("udpPort"), it.optString("token")) }
             Msg.BYE -> {
                 val j = runCatching { json(m) }.getOrDefault(JSONObject())
                 val why = j.optString("reason", "user")
@@ -153,10 +167,11 @@ class MacClient(
         if (link != null) link.open(info.stream, info.firstFrame) else waiting[info.stream] = info.firstFrame
     }
 
-    private fun openMedia(port: Int) {
+    private fun openMedia(port: Int, token: String) {
         // Once per connection: a second link would start its counter at 0 again with the same key.
         if (media != null) return
-        val link = MediaLink(InetSocketAddress(socket.inetAddress, port), keys, { s, f -> events.onFrame(s, f) }, { t, b -> events.onMedia(t, b) })
+        val link = MediaLink(InetSocketAddress(socket.inetAddress, port), keys, { s, f -> events.onFrame(s, f) }, { t, b -> events.onMedia(t, b) },
+            if (onCable) MediaLink.CableRoute(cable!!, token) else null)
         media = link
         waiting.forEach { (stream, first) -> link.open(stream, first) }
         waiting.clear()

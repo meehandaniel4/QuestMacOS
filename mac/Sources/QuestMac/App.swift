@@ -17,6 +17,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         server.onStatus = { [weak self] in self?.status = $0 }
         server.onPairing = { [weak self] in self?.showPairing($0) }
         server.start()
+        PanicKey.register { [weak self] in log("Restore shortcut pressed"); self?.server.restore() }
         #if DEBUG
         if ProcessInfo.processInfo.environment["QUESTMAC_TEST_AUTOPAIR"] == "1" { return }
         #endif
@@ -38,10 +39,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .waiting: _ = add("Waiting for a headset")
         case let .pairing(n): _ = add("Pairing with \(n)…")
         case let .streaming(n): _ = add("Connected to \(n)")
-        case .keeping: _ = add("Waiting for the headset. Your monitors are kept for 5 minutes.")
+        case .keeping: _ = add("The connection dropped. Waiting a few seconds for the headset.")
         case let .failed(why): _ = add(why)
         }
-        _ = add("Restore Displays Now", #selector(restore))
+        _ = add("Restore Displays Now (⌃⌥⌘R)", #selector(restore))
         menu.addItem(.separator())
         if !Permissions.shared.allGranted { _ = add("Permissions Needed…", #selector(showSetup)) }
         let headsets = server.store.headsets
@@ -152,7 +153,7 @@ struct SetupView: View {
                 .fixedSize(horizontal: false, vertical: true)
             Text("With the lid closed it works on power. On battery that depends on your version of macOS.")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            Text("QuestMac lives in the menu bar. Choose Restore Displays Now there, or quit it, to get your normal displays back.")
+            Text("QuestMac lives in the menu bar. Choose Restore Displays Now there, or press Control-Option-Command-R, to get your normal displays back.")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
         .padding(24).frame(width: 460)

@@ -139,5 +139,5 @@ The counter gives the nonce. See "One counter per direction" above. Plaintext:
 
 Video is HEVC Annex B. Keyframes carry VPS, SPS and PPS. Frame numbers of a stream start at `firstFrame` from message 20 and go up by one. The video header is 19 bytes.
 
-## Media over TCP for USB (planned)
-A second TCP connection to the same port, 47820. The first frame is unsealed: `{"t":"media","token":"<token from message 22>"}`. After that every frame is one datagram exactly as above, prefixed by a `u32 length`. The keys and counters are the same as for UDP. The Mac sends media only through the path the newest valid `hello` came from.
+## Media over TCP for USB
+A second TCP connection to the same port, 47820. The first frame is unsealed: `{"t":"media","token":"<token from message 22>"}`. After that every frame is one datagram exactly as above, prefixed by a `u32 length`. The keys and counters are the same as for UDP. The headset sends no `resend` and the Mac no `latest`, because TCP loses nothing. The Mac sends media only through the path the newest valid `hello` came from.
