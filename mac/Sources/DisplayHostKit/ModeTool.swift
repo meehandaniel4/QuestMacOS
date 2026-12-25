@@ -60,7 +60,8 @@ public enum ModeTool {
             exit(CGCompleteDisplayConfiguration(config, .forSession) == .success ? 0 : 4)
         }
         var s = ModeState()
-        s.isActive = CGDisplayIsActive(id) != 0
+        // Not CGDisplayIsActive: it can't be trusted for a display that is gone.
+        s.isActive = activeDisplays().contains(id)
         s.mirrors = CGDisplayMirrorsDisplay(id)
         s.current = CGDisplayCopyDisplayMode(id).map(ModeInfo.init)
         s.available = modes.map(ModeInfo.init)

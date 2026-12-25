@@ -63,7 +63,7 @@ func probeDisplays(max limit: Int) {
         out.check(together == open.count, "\(together) of \(open.count) active at the same time")
         out.check(open.count >= 3, "\(open.count) virtual displays at once\(open.count == limit ? " (test limit, real maximum may be higher)" : "")")
     let removed = open.allSatisfy { $0.close() }
-    out.check(removed, "All virtual displays removed cleanly")
+    out.check(removed, "All virtual displays removed cleanly (active now: \(activeDisplays()))")
 }
 
 /// Live resize, Retina, removal after resize, and cleanup after a crash.
@@ -80,9 +80,9 @@ func probeResize() {
                                                           d.currentMode().map(String.init(describing:)) ?? "unknown"))
             } catch { out.check(false, "\(s.w)x\(s.h)\(hi ? " Retina" : ""): \(error.localizedDescription)") }
         }
-        out.check(d.close(), "Display removed after its resolution was changed")
+        out.check(d.close(), "Display removed after its resolution was changed (active now: \(activeDisplays()))")
         let c = try openDisplay(1, Size(w: 1920, h: 1080))
-        out.check(c.crash(), "Display disappears when its helper is killed")
+        out.check(c.crash(), "Display disappears when its helper is killed (active now: \(activeDisplays()))")
     } catch { out.check(false, error.localizedDescription) }
 }
 
